@@ -38,7 +38,8 @@
 - [x] Таблица результатов в README — только измеренные цифры
 - [x] Демо-сценарий docs/DEMO.md (реальный вывод); видео/GIF — при записи с экрана
 - [ ] Статья: воспроизведение CVE-паттерна на своей инфраструктуре + «почему LLM не охраняет сам себя»
-- [ ] Публикация: GitHub (зелёный CI), Hacker News, dev.to, Product Hunt
+- [x] Публикация: GitHub https://github.com/cokovali10-sketch/BlackBoxGate (CI success, топики mcp/ai-security/prompt-injection)
+- [ ] Hacker News, dev.to, Product Hunt (после статьи)
 - Приёмка: CI зелёный на чистом окружении; бенчмарк воспроизводим одной командой
 
 ## Портфолио-упаковка (цель, ради которой всё это)
