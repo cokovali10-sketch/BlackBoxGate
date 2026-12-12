@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blackboxgate"
+version = "0.1.0"
+description = "Flight recorder and trust gateway for AI agents (MCP security)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+
+[project.scripts]
+blackboxgate = "blackboxgate.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["blackboxgate*", "attacks*"]

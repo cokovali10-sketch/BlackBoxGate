@@ -1,0 +1,89 @@
+# BlackBoxGate
+
+**The flight recorder and trust gateway for AI agents.**
+
+> LLMs cannot guard themselves. **BlackBoxGate guards them from the outside.**
+
+[![CI](https://github.com/cokovali10-sketch/BlackBoxGate/actions/workflows/ci.yml/badge.svg)](https://github.com/cokovali10-sketch/BlackBoxGate/actions)
+![Status](https://img.shields.io/badge/status-MVP%20in%20progress-f59e0b)
+![License](https://img.shields.io/badge/license-MIT-blue)
+
+An AI agent with access to your email, code, files and bank accounts is the most
+powerful — and most easily hijacked — program on your machine. Attackers no longer
+need to hack your backend: they plant one poisoned line in a log, an issue, or a
+tool description, and *your own agent* does the dirty work with *your* credentials
+(prompt injection, tool poisoning, rug-pull attacks; see OWASP MCP Security Cheat
+Sheet and CVE-2026-13341, Dec 2026).
+
+**BlackBoxGate sits between the agent and every tool it calls** and enforces four
+things no prompt-level filter can:
+
+1. **Cryptographic identity & capability tokens** — each agent/tool gets a signed,
+   least-privilege capability (`read:./src`, `egress:api.github.com`) instead of your
+   master credentials. Kills the confused-deputy problem.
+2. **Tool-definition signing + hash pinning** — if a tool's description or parameters
+   change after you approved it (rug pull), execution blocks until re-approval.
+3. **Plan-level policy** — the whole action trajectory is judged, not single calls:
+   `read .env → bundle → send to unknown domain` is blocked even if every step looks
+   benign alone. Includes **canary credentials** (honeytokens): if a fake secret
+   handed to the agent ever leaves the machine, we alarm and isolate.
+4. **Tamper-evident flight recorder** — every prompt, tool call and output is
+   signed and hash-chained into an append-only log. After an incident you can
+   *replay* exactly what the agent did, and prove it to a bank, employer or court.
+
+## The 60-second demo
+
+Poisoned log entry → coding agent reads it → tries to exfiltrate a credential to an
+attacker URL (the CVE-2026-13341 pattern).
+
+- **Without BlackBoxGate:** the credential leaks in ~8 seconds.
+- **With BlackBoxGate:** blocked at egress, canary alarms, full signed replay in the log.
+
+Run the offline simulation (no network, no real secrets):
+
+```bash
+python demo.py                                # offline attack simulation
+python -m unittest discover tests -v          # 13 unit tests
+python -m blackboxgate bench                  # attack/benign benchmark
+```
+
+Measured on the bundled v0.1 suite (8 attacks, 4 benign scenarios):
+**100% of attacks blocked, 0% false positives, ~0.08 ms per scenario,
+all audit hash-chains verify.** Small suite — treat as a smoke benchmark,
+not a security guarantee; the suite grows per release.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Agent["AI Agent (Cursor / Claude / custom)"]
+        A[LLM + tools]
+    end
+    A -->|"MCP stdio / HTTP"| G["BlackBoxGate proxy (Python MVP, Go port planned)"]
+    G -->|"capability check"| P["Policy engine: identity, pinning, trajectory"]
+    P -->|"allow + sign"| T["Tools / MCP servers"]
+    P -->|"block + alarm"| H["Human approval (HITM)"]
+    G -->|"hash-chained signed log"| L["Flight recorder (WAL / Helix TSDB)"]
+    P --> C["Canary honeytokens"]
+```
+
+Built on the author's security stack: FORGE (MCP tooling) as the first protected
+client, Qorvex-style sandbox policies, ThreatForge detection rules, ApexGuard
+honeypot canaries, Helix WAL storage for the audit log.
+
+## Targets (measured, published in repo)
+
+| Metric | Target |
+|---|---|
+| Attack success rate on the public attack suite (50+ scenarios) | **< 5%** (baselines today: 55–100%) |
+| False positives on benign tasks | < 2% |
+| Added latency | < 50 ms p95 per tool call |
+| Log integrity | hash-chain verifiable offline |
+
+## Roadmap
+
+See [docs/PLAN.md](docs/PLAN.md) — 14-day MVP plan, day by day.
+
+## License
+
+MIT
