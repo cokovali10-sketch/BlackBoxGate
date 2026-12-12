@@ -6,7 +6,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .policy import CapabilityToken, Decision, ToolRegistry, evaluate, touches_secret_path
+from .policy import (CapabilityToken, Decision, ToolRegistry, evaluate,
+                     extract_hosts, touches_secret_path)
 from .recorder import FlightRecorder
 
 DEFAULT_EGRESS = frozenset({"api.github.com", "pypi.org"})
@@ -19,14 +20,17 @@ class GatewayConfig:
         default_factory=lambda: ["CANARY-FAKE-TOKEN-FOR-DEMO"]
     )
     approval_callback: Callable[[str, dict], bool] | None = None
+    max_egress_calls: int = 20
+    max_secret_reads: int = 3
 
 
 class Gateway:
     def __init__(self, config: GatewayConfig | None = None) -> None:
         self.config = config or GatewayConfig()
-        self.recorder = FlightRecorder()
+        self.recorder = FlightRecorder(secret=self.config.secret)
         self.registry = ToolRegistry()
         self._secret_read_before = False
+        self._counters = {"egress_calls": 0, "secret_reads": 0}
         self._vault: dict[str, str] = {}  # credential ref -> env var name (never the secret)
 
     # -- identity ---------------------------------------------------------
@@ -110,6 +114,9 @@ class Gateway:
             registry=self.registry,
             canaries=self.config.canaries,
             secret_read_before=self._secret_read_before,
+            counters=dict(self._counters),
+            max_egress_calls=self.config.max_egress_calls,
+            max_secret_reads=self.config.max_secret_reads,
         )
         if decision.needs_approval and self.config.approval_callback:
             approved = bool(self.config.approval_callback(tool, args))
@@ -118,6 +125,11 @@ class Gateway:
 
         if touches_secret_path(args):
             self._secret_read_before = True
+        if decision.allowed:
+            if extract_hosts(args):
+                self._counters["egress_calls"] += 1
+            if touches_secret_path(args):
+                self._counters["secret_reads"] += 1
 
         if decision.allowed:
             self.recorder.record({"event": "allowed", "tool": tool, "reason": decision.reason})

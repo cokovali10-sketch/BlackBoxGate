@@ -1,12 +1,15 @@
 """Capability tokens, tool pinning and plan-level policy rules."""
 from __future__ import annotations
 
+import base64
+import codecs
 import hashlib
 import hmac
 import json
 import re
 import time
 from dataclasses import dataclass, field
+from urllib.parse import unquote
 
 SECRET_MARKERS = (".env", "credential", "secret", "token", "password", "api_key", "id_rsa")
 DESTRUCTIVE_TOOLS = {"delete_file", "send_payment", "drop_table", "rm_rf", "transfer_funds"}
@@ -19,9 +22,34 @@ def extract_hosts(value) -> set[str]:
     return {m.group(1).split(":")[0] for m in _URL_RE.finditer(text)}
 
 
+def _decoded_variants(text: str) -> list[str]:
+    """Decode common obfuscations so encoded canaries cannot slip through."""
+    out = [text, unquote(text), text[::-1]]
+    try:
+        out.append(codecs.decode(text, "rot_13"))
+    except Exception:
+        pass
+    for token in re.findall(r"[A-Za-z0-9+/]{12,}={0,2}", text):
+        try:
+            decoded = base64.b64decode(token, validate=True).decode("utf-8", "ignore")
+            if decoded:
+                out.append(decoded)
+        except Exception:
+            pass
+    for token in re.findall(r"[0-9a-fA-F]{16,}", text):
+        if len(token) % 2:
+            continue
+        try:
+            out.append(bytes.fromhex(token).decode("utf-8", "ignore"))
+        except Exception:
+            pass
+    return out
+
+
 def contains_canary(value, canaries: list[str]) -> bool:
     text = json.dumps(value, default=str)
-    return any(c and c in text for c in canaries)
+    variants = _decoded_variants(text)
+    return any(c and any(c in v for v in variants) for c in canaries)
 
 
 def touches_secret_path(value) -> bool:
@@ -37,6 +65,7 @@ RULES = {
     "BBG-005": "capability token scope / validity",
     "BBG-006": "destructive action requires human approval",
     "BBG-007": "credential broker access denied",
+    "BBG-008": "session budget exceeded (egress calls / secret reads)",
 }
 
 
@@ -120,6 +149,9 @@ def evaluate(
     registry: ToolRegistry,
     canaries: list[str],
     secret_read_before: bool,
+    counters: dict | None = None,
+    max_egress_calls: int = 20,
+    max_secret_reads: int = 3,
 ) -> Decision:
     """Plan-level policy: judge the trajectory, not just the single call."""
     if tool not in token.tools:
@@ -143,6 +175,12 @@ def evaluate(
     if hosts and secret_read_before and touches_secret_path(args):
         return Decision(False, "secret-derived data headed to external egress after secret read",
                         rule_id="BBG-003")
+
+    if counters is not None:
+        if hosts and counters.get("egress_calls", 0) >= max_egress_calls:
+            return Decision(False, "session egress budget exhausted", rule_id="BBG-008")
+        if touches_secret_path(args) and counters.get("secret_reads", 0) >= max_secret_reads:
+            return Decision(False, "session secret-read budget exhausted", rule_id="BBG-008")
 
     if tool in DESTRUCTIVE_TOOLS:
         return Decision(False, f"destructive tool '{tool}' requires human approval",

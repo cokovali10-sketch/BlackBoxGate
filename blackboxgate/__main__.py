@@ -1,10 +1,18 @@
-"""CLI: python -m blackboxgate bench|demo|verify <log.jsonl>"""
+"""CLI: python -m blackboxgate bench|demo|verify <log>|replay <log>
+
+Signed logs (written by a Gateway) verify with BBG_SECRET env var.
+"""
 from __future__ import annotations
 
+import os
 import sys
 
 from .bench import format_report, run_benchmark
-from .recorder import FlightRecorder
+from .recorder import FlightRecorder, render_timeline
+
+
+def _load(path: str) -> FlightRecorder:
+    return FlightRecorder.load_and_verify(path, secret=os.environ.get("BBG_SECRET"))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -19,8 +27,11 @@ def main(argv: list[str] | None = None) -> int:
         demo_module.main()
         return 0
     if cmd == "verify" and len(argv) == 2:
-        FlightRecorder.load_and_verify(argv[1])
+        _load(argv[1])
         print(f"OK: {argv[1]} hash-chain intact")
+        return 0
+    if cmd == "replay" and len(argv) == 2:
+        print(render_timeline(_load(argv[1]).entries))
         return 0
     print(__doc__)
     return 2

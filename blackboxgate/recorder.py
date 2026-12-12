@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from pathlib import Path
 
@@ -20,14 +21,19 @@ class FlightRecorder:
     which is what makes the log usable as evidence after an incident.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, secret: str | None = None) -> None:
         self.entries: list[dict] = []
         self._prev = GENESIS
+        self._secret = secret
 
     def record(self, event: dict) -> dict:
-        body = {k: v for k, v in event.items() if k != "hash"}
+        body = {k: v for k, v in event.items() if k not in ("hash", "sig")}
         entry = {**body, "prev": self._prev}
         entry["hash"] = _entry_hash(self._prev, entry)
+        if self._secret:
+            entry["sig"] = hmac.new(
+                self._secret.encode(), entry["hash"].encode(), hashlib.sha256
+            ).hexdigest()[:16]
         self._prev = entry["hash"]
         self.entries.append(entry)
         return entry
@@ -35,11 +41,19 @@ class FlightRecorder:
     def verify(self) -> bool:
         prev = GENESIS
         for entry in self.entries:
-            body = {k: v for k, v in entry.items() if k != "hash"}
+            body = {k: v for k, v in entry.items() if k not in ("hash", "sig")}
             if body.get("prev") != prev:
                 return False
             if _entry_hash(prev, body) != entry.get("hash"):
                 return False
+            if "sig" in entry:
+                if not self._secret:
+                    return False  # signed log, but no key to verify with
+                expected = hmac.new(
+                    self._secret.encode(), str(entry["hash"]).encode(), hashlib.sha256
+                ).hexdigest()[:16]
+                if not hmac.compare_digest(expected, str(entry["sig"])):
+                    return False
             prev = entry["hash"]
         return True
 
@@ -51,8 +65,9 @@ class FlightRecorder:
         return out
 
     @classmethod
-    def load_and_verify(cls, path: str | Path) -> "FlightRecorder":
-        rec = cls()
+    def load_and_verify(cls, path: str | Path,
+                        secret: str | None = None) -> "FlightRecorder":
+        rec = cls(secret=secret)
         lines = Path(path).read_text(encoding="utf-8").splitlines()
         rec.entries = [json.loads(line) for line in lines if line.strip()]
         if rec.entries:
@@ -60,3 +75,21 @@ class FlightRecorder:
         if not rec.verify():
             raise ValueError(f"audit log integrity check failed: {path}")
         return rec
+
+
+def render_timeline(entries: list[dict]) -> str:
+    """Human-readable incident replay: one line per recorded event."""
+    lines = []
+    for i, e in enumerate(entries):
+        bits = [f"#{i}", str(e.get("event", "?"))]
+        if e.get("tool"):
+            bits.append(f"tool={e['tool']}")
+        if e.get("rule"):
+            bits.append(f"rule={e['rule']}")
+        if e.get("reason"):
+            bits.append(f"reason={e['reason']}")
+        if e.get("credential_ref"):
+            bits.append(f"cred={e['credential_ref']}")
+        bits.append(f"hash={e.get('hash', '?')}")
+        lines.append(" | ".join(bits))
+    return "\n".join(lines)

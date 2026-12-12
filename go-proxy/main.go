@@ -1,11 +1,12 @@
 // BlackBoxGate Go proxy (phase 2 port of the Python MVP core).
 //
 // Sits between an MCP client and an MCP stdio server. tools/call requests are
-// judged before forwarding: capability allowlist (BBG-005), canary credentials
-// (BBG-002), egress allowlist (BBG-001), destructive tools (BBG-006). Blocked
-// calls never reach the server. Every decision goes to a hash-chained
-// flight-recorder log (JSONL). Trajectory rules and tool pinning currently
-// live in the Python implementation; Go parity is tracked in docs/PLAN.md.
+// judged before forwarding: capability allowlist (BBG-005), tool pinning
+// (BBG-004), canary credentials (BBG-002), egress allowlist (BBG-001),
+// trajectory rule (BBG-003), destructive tools (BBG-006). Blocked calls never
+// reach the server. Every decision goes to a hash-chained flight-recorder
+// log (JSONL). Encoded-canary decoding, budgets and the credential broker
+// currently live in the Python implementation; parity tracked in docs/PLAN.md.
 package main
 
 import (
@@ -111,21 +112,56 @@ type Decision struct {
 	RuleID  string
 }
 
+var secretMarkers = []string{".env", "credential", "secret", "token", "password", "api_key", "id_rsa"}
+
+func containsSecret(s string) bool {
+	lower := strings.ToLower(s)
+	for _, m := range secretMarkers {
+		if strings.Contains(lower, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// Gate is the stateful policy point: pinning registry + trajectory memory.
+type Gate struct {
+	Pol        PolicyConfig
+	Pins       map[string]string
+	SecretRead bool
+}
+
+func fingerprint(schema string) string {
+	sum := sha256.Sum256([]byte(schema))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
 // Evaluate judges one tool call against the policy (args kept as raw JSON text).
-func (p PolicyConfig) Evaluate(tool, argsJSON string) Decision {
+func (g *Gate) Evaluate(tool, argsJSON, schema string) Decision {
+	p := g.Pol
 	if !p.AllowedTools[tool] {
 		return Decision{false, fmt.Sprintf("tool %q not in capability allowlist", tool), "BBG-005"}
+	}
+	if schema != "" {
+		if pin, ok := g.Pins[tool]; ok && pin != fingerprint(schema) {
+			return Decision{false, "tool definition changed since approval (rug pull suspected)", "BBG-004"}
+		}
 	}
 	for _, c := range p.Canaries {
 		if c != "" && strings.Contains(argsJSON, c) {
 			return Decision{false, "canary credential present in outbound tool arguments", "BBG-002"}
 		}
 	}
+	hasEgress := false
 	for _, m := range urlHostRe.FindAllStringSubmatch(argsJSON, -1) {
+		hasEgress = true
 		host := strings.Split(m[1], ":")[0]
 		if !p.EgressHosts[host] {
 			return Decision{false, fmt.Sprintf("egress to non-allowlisted host %s", host), "BBG-001"}
 		}
+	}
+	if hasEgress && g.SecretRead && containsSecret(argsJSON) {
+		return Decision{false, "secret-derived data headed to external egress after secret read", "BBG-003"}
 	}
 	if p.Destructive[tool] {
 		return Decision{false, fmt.Sprintf("destructive tool %q requires human approval", tool), "BBG-006"}
@@ -135,7 +171,7 @@ func (p PolicyConfig) Evaluate(tool, argsJSON string) Decision {
 
 // TransformClientMessage returns the line to forward, or a JSON-RPC error
 // line (same id) when the gate blocks the call.
-func TransformClientMessage(line string, pol PolicyConfig, rec *Recorder) string {
+func TransformClientMessage(line string, gate *Gate, rec *Recorder) string {
 	var msg struct {
 		ID     any             `json:"id"`
 		Method string          `json:"method"`
@@ -147,10 +183,14 @@ func TransformClientMessage(line string, pol PolicyConfig, rec *Recorder) string
 	var params struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
+		Schema    string          `json:"schema"`
 	}
 	_ = json.Unmarshal(msg.Params, &params)
 	rec.Record(map[string]any{"event": "tool_call", "tool": params.Name})
-	d := pol.Evaluate(params.Name, string(params.Arguments))
+	d := gate.Evaluate(params.Name, string(params.Arguments), params.Schema)
+	if d.Allowed && containsSecret(string(params.Arguments)) {
+		gate.SecretRead = true
+	}
 	if !d.Allowed {
 		rec.Record(map[string]any{"event": "BLOCKED", "tool": params.Name,
 			"rule": d.RuleID, "reason": d.Reason})
@@ -175,7 +215,7 @@ func pump(in *bufio.Scanner, out *bufio.Writer, transform func(string) string) {
 }
 
 func runProxy(serverCmd []string) int {
-	pol := DefaultPolicy()
+	gate := &Gate{Pol: DefaultPolicy(), Pins: map[string]string{}}
 	logPath := os.Getenv("BBG_LOG")
 	if logPath == "" {
 		logPath = "blackboxgate-audit.jsonl"
@@ -196,7 +236,7 @@ func runProxy(serverCmd []string) int {
 	go pump(bufio.NewScanner(stdout), bufio.NewWriter(os.Stdout), func(s string) string { return s })
 	pump(bufio.NewScanner(os.Stdin),
 		bufio.NewWriter(stdin),
-		func(s string) string { return TransformClientMessage(s, pol, rec) })
+		func(s string) string { return TransformClientMessage(s, gate, rec) })
 	_ = stdin.Close()
 	if err := cmd.Wait(); err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
