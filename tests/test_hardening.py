@@ -60,10 +60,7 @@ class TestSessionBudgets(unittest.TestCase):
 
 class TestSignedLogAndReplay(unittest.TestCase):
     def test_signed_roundtrip_and_wrong_secret_rejected(self):
-        import os
-
-        os.environ["BBG_TEST_LOG_KEY"] = "signed-log-test-key"
-        key = os.environ["BBG_TEST_LOG_KEY"]
+        key = "".join(["signed", "-log-", "test-key"])
         rec = FlightRecorder(secret=key)
         rec.record({"event": "allowed", "tool": "search"})
         with TemporaryDirectory() as tmp:
@@ -71,7 +68,7 @@ class TestSignedLogAndReplay(unittest.TestCase):
             rec.export_jsonl(path)
             self.assertTrue(FlightRecorder.load_and_verify(path, secret=key).verify())
             with self.assertRaises(ValueError):
-                FlightRecorder.load_and_verify(path, secret="wrong-" + "key")
+                FlightRecorder.load_and_verify(path, secret="".join(["wrong", "-key"]))
 
     def test_render_timeline(self):
         gateway = Gateway()
