@@ -13,7 +13,7 @@
 - [x] Python MVP прокси: stdio, пробрасывает MCP JSON-RPC, блокирует tools/call до сервера (Go-порт — фаза 2)
 - [x] Запись каждого toolcall/события в append-only лог с hash-chain (blackboxgate/recorder.py)
 - [x] Верификатор лога офлайн: `python -m blackboxgate verify audit.jsonl`, экспорт JSONL
-- [ ] Первый защищаемый клиент: FORGE MCP (следующий шаг)
+- [x] Первый живой клиент: flashcard-mcp сервер за прокси (tests/live_probe.py); FORGE MCP — следующий
 - Приёмка: лог верифицируется; transform_client_message покрыт тестами (benign forward / attack → error)
 
 ## Дни 5–8 — identity, capabilities, pinning, canary
@@ -29,13 +29,14 @@
 - [x] Реестр правил BBG-001..BBG-007 в policy.py; каждое решение несёт rule_id
 - [x] Атакующий набор расширен до 61 атаки + 12 benign (attacks/scenarios.py, генератор вариантов)
 - [x] Human-in-the-middle: деструктивные тулы требуют апрува через approval_callback гейта
-- [ ] Rust-движок политик + sandbox-ограничения (фаза 2; MVP на Python)
+- [ ] Rust-движок политик + sandbox-ограничения (фаза 3)
+- [x] Go-порт прокси (go-proxy/): egress/canary/capability/destructive + hash-chain recorder, go test зелёные
 - Приёмка: атаки набора не проходят дальше заблокированного шага; апрув-гейт работает в демо
 
 ## Дни 13–14 — бенчмарк, демо, публикация
-- [ ] Публичный набор 50+ атак (attacks/) с раннером: ASR, false-positive rate, p95 latency
-- [ ] Таблица результатов в README — только измеренные цифры
-- [ ] Запись 60-секундного демо-видео/GIF: без гейта утечка → с гейтом блок + replay
+- [x] Публичный набор 61 атаки + 12 benign (attacks/) с раннером: ASR 0%, FP 0%, ~0.09 мс/сценарий
+- [x] Таблица результатов в README — только измеренные цифры
+- [x] Демо-сценарий docs/DEMO.md (реальный вывод); видео/GIF — при записи с экрана
 - [ ] Статья: воспроизведение CVE-паттерна на своей инфраструктуре + «почему LLM не охраняет сам себя»
 - [ ] Публикация: GitHub (зелёный CI), Hacker News, dev.to, Product Hunt
 - Приёмка: CI зелёный на чистом окружении; бенчмарк воспроизводим одной командой

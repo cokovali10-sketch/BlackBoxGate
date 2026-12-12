@@ -18,3 +18,18 @@ jobs:
         run: python demo.py
       - name: Benchmark (must block all attacks, zero false positives)
         run: python -m blackboxgate bench
+
+  go:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go-proxy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Go vet + tests
+        run: |
+          go vet ./...
+          go test ./... -v
