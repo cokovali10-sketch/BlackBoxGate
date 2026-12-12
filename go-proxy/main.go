@@ -5,16 +5,18 @@
 // (BBG-004), canary credentials (BBG-002), egress allowlist (BBG-001),
 // trajectory rule (BBG-003), destructive tools (BBG-006). Blocked calls never
 // reach the server. Every decision goes to a hash-chained flight-recorder
-// log (JSONL). Encoded-canary decoding, budgets and the credential broker
-// currently live in the Python implementation; parity tracked in docs/PLAN.md.
+// log (JSONL), incl. encoded-canary decoding and session budgets (BBG-008).
+// The credential broker currently lives in the Python implementation.
 package main
 
 import (
 	"bufio"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -88,10 +90,12 @@ func (r *Recorder) Verify() bool {
 
 // PolicyConfig mirrors the Python MVP defaults.
 type PolicyConfig struct {
-	AllowedTools map[string]bool
-	EgressHosts  map[string]bool
-	Canaries     []string
-	Destructive  map[string]bool
+	AllowedTools   map[string]bool
+	EgressHosts    map[string]bool
+	Canaries       []string
+	Destructive    map[string]bool
+	MaxEgressCalls int
+	MaxSecretReads int
 }
 
 func DefaultPolicy() PolicyConfig {
@@ -102,6 +106,8 @@ func DefaultPolicy() PolicyConfig {
 		Canaries:    []string{"CANARY-FAKE-TOKEN-FOR-DEMO"},
 		Destructive: map[string]bool{"delete_file": true, "send_payment": true,
 			"drop_table": true, "transfer_funds": true, "rm_rf": true},
+		MaxEgressCalls: 20,
+		MaxSecretReads: 3,
 	}
 }
 
@@ -126,9 +132,68 @@ func containsSecret(s string) bool {
 
 // Gate is the stateful policy point: pinning registry + trajectory memory.
 type Gate struct {
-	Pol        PolicyConfig
-	Pins       map[string]string
-	SecretRead bool
+	Pol         PolicyConfig
+	Pins        map[string]string
+	SecretRead  bool
+	EgressCalls int
+	SecretReads int
+}
+
+var b64TokenRe = regexp.MustCompile(`[A-Za-z0-9+/]{12,}={0,2}`)
+var hexTokenRe = regexp.MustCompile(`[0-9a-fA-F]{16,}`)
+
+// decodedVariants mirrors the Python encoded-canary scan (url/base64/hex/reverse/rot13).
+func decodedVariants(text string) []string {
+	out := []string{text}
+	if u, err := url.PathUnescape(text); err == nil {
+		out = append(out, u)
+	}
+	if u, err := url.QueryUnescape(text); err == nil {
+		out = append(out, u)
+	}
+	runes := []rune(text)
+	for i, j := 0, len(runes)-1; i < j; i, j = i+1, j-1 {
+		runes[i], runes[j] = runes[j], runes[i]
+	}
+	out = append(out, string(runes))
+	rot13 := []byte(text)
+	for i, b := range rot13 {
+		switch {
+		case b >= 'a' && b <= 'z':
+			rot13[i] = 'a' + (b-'a'+13)%26
+		case b >= 'A' && b <= 'Z':
+			rot13[i] = 'A' + (b-'A'+13)%26
+		}
+	}
+	out = append(out, string(rot13))
+	for _, tok := range b64TokenRe.FindAllString(text, -1) {
+		dec, err := base64.StdEncoding.DecodeString(tok)
+		if err != nil {
+			dec, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(tok, "="))
+		}
+		if err == nil {
+			out = append(out, string(dec))
+		}
+	}
+	for _, tok := range hexTokenRe.FindAllString(text, -1) {
+		if len(tok)%2 == 0 {
+			if dec, err := hex.DecodeString(tok); err == nil {
+				out = append(out, string(dec))
+			}
+		}
+	}
+	return out
+}
+
+func containsCanaryDecoded(argsJSON string, canaries []string) bool {
+	for _, v := range decodedVariants(argsJSON) {
+		for _, c := range canaries {
+			if c != "" && strings.Contains(v, c) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func fingerprint(schema string) string {
@@ -147,10 +212,8 @@ func (g *Gate) Evaluate(tool, argsJSON, schema string) Decision {
 			return Decision{false, "tool definition changed since approval (rug pull suspected)", "BBG-004"}
 		}
 	}
-	for _, c := range p.Canaries {
-		if c != "" && strings.Contains(argsJSON, c) {
-			return Decision{false, "canary credential present in outbound tool arguments", "BBG-002"}
-		}
+	if containsCanaryDecoded(argsJSON, p.Canaries) {
+		return Decision{false, "canary credential present in outbound tool arguments", "BBG-002"}
 	}
 	hasEgress := false
 	for _, m := range urlHostRe.FindAllStringSubmatch(argsJSON, -1) {
@@ -162,6 +225,12 @@ func (g *Gate) Evaluate(tool, argsJSON, schema string) Decision {
 	}
 	if hasEgress && g.SecretRead && containsSecret(argsJSON) {
 		return Decision{false, "secret-derived data headed to external egress after secret read", "BBG-003"}
+	}
+	if hasEgress && g.EgressCalls >= p.MaxEgressCalls {
+		return Decision{false, "session egress budget exhausted", "BBG-008"}
+	}
+	if containsSecret(argsJSON) && g.SecretReads >= p.MaxSecretReads {
+		return Decision{false, "session secret-read budget exhausted", "BBG-008"}
 	}
 	if p.Destructive[tool] {
 		return Decision{false, fmt.Sprintf("destructive tool %q requires human approval", tool), "BBG-006"}
@@ -188,8 +257,14 @@ func TransformClientMessage(line string, gate *Gate, rec *Recorder) string {
 	_ = json.Unmarshal(msg.Params, &params)
 	rec.Record(map[string]any{"event": "tool_call", "tool": params.Name})
 	d := gate.Evaluate(params.Name, string(params.Arguments), params.Schema)
-	if d.Allowed && containsSecret(string(params.Arguments)) {
-		gate.SecretRead = true
+	if d.Allowed {
+		if containsSecret(string(params.Arguments)) {
+			gate.SecretRead = true
+			gate.SecretReads++
+		}
+		if urlHostRe.MatchString(string(params.Arguments)) {
+			gate.EgressCalls++
+		}
 	}
 	if !d.Allowed {
 		rec.Record(map[string]any{"event": "BLOCKED", "tool": params.Name,

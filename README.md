@@ -57,7 +57,10 @@ carry rule IDs (`BBG-001` egress … `BBG-008` budgets — see `blackboxgate/pol
 an integration test drives a real subprocess MCP server through the proxy and
 asserts blocked calls never reach it; `tests/live_probe.py` additionally drives
 the real flashcard-mcp server through the proxy (benign call forwarded,
-`delete_deck` blocked by capability). See [docs/DEMO.md](docs/DEMO.md) for the
+`delete_deck` blocked by capability), and `tests/live_forge_probe.py` does the
+same against the real FORGE MCP server (72 tools; `forge.ping` forwarded,
+`forge_edit_rollback` blocked). Go port now includes encoded-canary decoding
+and session budgets too. See [docs/DEMO.md](docs/DEMO.md) for the
 60-second demo script. Treat the suite as a smoke benchmark,
 not a security guarantee; it grows per release.
 

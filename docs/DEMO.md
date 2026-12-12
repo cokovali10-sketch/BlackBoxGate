@@ -49,6 +49,16 @@ through `run_synchronous_proxy`: `initialize` + `tools/list` + a benign
 `tools/call` are forwarded; `delete_deck` is rejected by capability policy
 (BBG-005) and never reaches the server.
 
+Same pattern against the real FORGE MCP server (72 live tools):
+
+```console
+$ python tests/live_forge_probe.py
+live FORGE tools: 72 [...]
+benign FORGE call forwarded: OK -> {"pong": true, ...}
+attack forge_edit_rollback blocked by capability (BBG-005): OK
+recorder verified: True
+```
+
 ## 4. Go port
 
 ```console
