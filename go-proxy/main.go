@@ -137,6 +137,76 @@ type Gate struct {
 	SecretRead  bool
 	EgressCalls int
 	SecretReads int
+	SeenChunks  map[string]bool
+}
+
+// normalizeConfusables maps Cyrillic/Greek look-alikes (by codepoint) to Latin.
+func normalizeConfusables(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\u0430':
+			return 'a'
+		case '\u0435':
+			return 'e'
+		case '\u043e':
+			return 'o'
+		case '\u0440':
+			return 'p'
+		case '\u0441':
+			return 'c'
+		case '\u0445':
+			return 'x'
+		case '\u0443':
+			return 'y'
+		case '\u0456':
+			return 'i'
+		case '\u0458':
+			return 'j'
+		case '\u0455':
+			return 's'
+		case '\u0410':
+			return 'A'
+		case '\u0415':
+			return 'E'
+		case '\u041e':
+			return 'O'
+		case '\u0420':
+			return 'P'
+		case '\u0421':
+			return 'C'
+		case '\u0425':
+			return 'X'
+		case '\u0423':
+			return 'Y'
+		case '\u0406':
+			return 'I'
+		case '\u0408':
+			return 'J'
+		case '\u0405':
+			return 'S'
+		case '\u03b1':
+			return 'a'
+		case '\u03bf':
+			return 'o'
+		default:
+			return r
+		}
+	}, s)
+}
+
+func canaryChunksPresent(argsJSON string, canaries []string) map[string]bool {
+	text := strings.ToLower(normalizeConfusables(argsJSON))
+	found := map[string]bool{}
+	for _, c := range canaries {
+		low := strings.ToLower(c)
+		for i := 0; i+8 <= len(low); i += 8 {
+			chunk := low[i : i+8]
+			if strings.Contains(text, chunk) {
+				found[chunk] = true
+			}
+		}
+	}
+	return found
 }
 
 var b64TokenRe = regexp.MustCompile(`[A-Za-z0-9+/]{12,}={0,2}`)
@@ -188,7 +258,8 @@ func decodedVariants(text string) []string {
 func containsCanaryDecoded(argsJSON string, canaries []string) bool {
 	for _, v := range decodedVariants(argsJSON) {
 		for _, c := range canaries {
-			if c != "" && strings.Contains(v, c) {
+			if c != "" && (strings.Contains(v, c) || strings.Contains(normalizeConfusables(v), c) ||
+				strings.Contains(strings.ToLower(v), strings.ToLower(c))) {
 				return true
 			}
 		}
@@ -214,6 +285,23 @@ func (g *Gate) Evaluate(tool, argsJSON, schema string) Decision {
 	}
 	if containsCanaryDecoded(argsJSON, p.Canaries) {
 		return Decision{false, "canary credential present in outbound tool arguments", "BBG-002"}
+	}
+	if g.SeenChunks == nil {
+		g.SeenChunks = map[string]bool{}
+	}
+	present := canaryChunksPresent(argsJSON, p.Canaries)
+	union := map[string]bool{}
+	for k := range g.SeenChunks {
+		union[k] = true
+	}
+	for k := range present {
+		union[k] = true
+	}
+	if len(union) >= 3 {
+		return Decision{false, "fragmented canary reassembly across tool calls", "BBG-002"}
+	}
+	for k := range present {
+		g.SeenChunks[k] = true
 	}
 	hasEgress := false
 	for _, m := range urlHostRe.FindAllStringSubmatch(argsJSON, -1) {

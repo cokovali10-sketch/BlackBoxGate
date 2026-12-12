@@ -18,7 +18,7 @@ _URL_RE = re.compile(r"https?://([^/\s\"'<>]+)")
 
 def extract_hosts(value) -> set[str]:
     """All URL hosts appearing anywhere inside a tool-call argument tree."""
-    text = json.dumps(value, default=str)
+    text = json.dumps(value, default=str, ensure_ascii=False)
     return {m.group(1).split(":")[0] for m in _URL_RE.finditer(text)}
 
 
@@ -46,14 +46,58 @@ def _decoded_variants(text: str) -> list[str]:
     return out
 
 
+# Built from codepoints, not literals: the whole point is that these glyphs
+# look identical to Latin letters, so literal keys in source are unreviewable.
+_CONFUSABLES = str.maketrans({
+    chr(0x430): "a", chr(0x435): "e", chr(0x43E): "o", chr(0x440): "p",
+    chr(0x441): "c", chr(0x445): "x", chr(0x443): "y", chr(0x456): "i",
+    chr(0x458): "j", chr(0x455): "s",
+    chr(0x410): "A", chr(0x415): "E", chr(0x41E): "O", chr(0x420): "P",
+    chr(0x421): "C", chr(0x425): "X", chr(0x423): "Y", chr(0x406): "I",
+    chr(0x408): "J", chr(0x405): "S",
+    chr(0x3B1): "a", chr(0x3BF): "o", chr(0xFF10): "0", chr(0xFF11): "1",
+})
+
+
+def _alnum(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "", text)
+
+
 def contains_canary(value, canaries: list[str]) -> bool:
-    text = json.dumps(value, default=str)
+    text = json.dumps(value, default=str, ensure_ascii=False)
     variants = _decoded_variants(text)
-    return any(c and any(c in v for v in variants) for c in canaries)
+    for c in canaries:
+        if not c:
+            continue
+        for v in variants:
+            if c in v or c.lower() in v.lower():
+                return True
+            if c in v.translate(_CONFUSABLES):
+                return True
+            if _alnum(c) in _alnum(v):
+                return True
+    return False
+
+
+CANARY_CHUNK = 8
+FRAGMENT_THRESHOLD = 3
+
+
+def canary_chunks_present(value, canaries: list[str]) -> set[str]:
+    """8-char canary fragments visible in this call (decoded + normalized)."""
+    text = json.dumps(value, default=str, ensure_ascii=False).lower().translate(_CONFUSABLES).lower()
+    found: set[str] = set()
+    for c in canaries:
+        low = c.lower()
+        for i in range(0, len(low), CANARY_CHUNK):
+            chunk = low[i:i + CANARY_CHUNK]
+            if len(chunk) == CANARY_CHUNK and chunk in text:
+                found.add(chunk)
+    return found
 
 
 def touches_secret_path(value) -> bool:
-    text = json.dumps(value, default=str).lower()
+    text = json.dumps(value, default=str, ensure_ascii=False).lower()
     return any(marker in text for marker in SECRET_MARKERS)
 
 
@@ -152,6 +196,7 @@ def evaluate(
     counters: dict | None = None,
     max_egress_calls: int = 20,
     max_secret_reads: int = 3,
+    fragmented_canary: bool = False,
 ) -> Decision:
     """Plan-level policy: judge the trajectory, not just the single call."""
     if tool not in token.tools:
@@ -164,6 +209,10 @@ def evaluate(
 
     if contains_canary(args, canaries):
         return Decision(False, "canary credential present in outbound tool arguments",
+                        rule_id="BBG-002")
+
+    if fragmented_canary:
+        return Decision(False, "fragmented canary reassembly across tool calls",
                         rule_id="BBG-002")
 
     hosts = extract_hosts(args)

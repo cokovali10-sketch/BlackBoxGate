@@ -6,8 +6,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .policy import (CapabilityToken, Decision, ToolRegistry, evaluate,
-                     extract_hosts, touches_secret_path)
+from .policy import (FRAGMENT_THRESHOLD, CapabilityToken, Decision, ToolRegistry,
+                     canary_chunks_present, evaluate, extract_hosts,
+                     touches_secret_path)
 from .recorder import FlightRecorder
 
 DEFAULT_EGRESS = frozenset({"api.github.com", "pypi.org"})
@@ -31,6 +32,7 @@ class Gateway:
         self.registry = ToolRegistry()
         self._secret_read_before = False
         self._counters = {"egress_calls": 0, "secret_reads": 0}
+        self._canary_chunks: set[str] = set()
         self._vault: dict[str, str] = {}  # credential ref -> env var name (never the secret)
 
     # -- identity ---------------------------------------------------------
@@ -108,6 +110,8 @@ class Gateway:
         if not token.verify(self.config.secret):
             return self._block(tool, "capability token invalid or expired")
 
+        present_chunks = canary_chunks_present(args, self.config.canaries)
+        fragmented = len(self._canary_chunks | present_chunks) >= FRAGMENT_THRESHOLD
         decision = evaluate(
             token, tool, args,
             schema=schema,
@@ -117,7 +121,9 @@ class Gateway:
             counters=dict(self._counters),
             max_egress_calls=self.config.max_egress_calls,
             max_secret_reads=self.config.max_secret_reads,
+            fragmented_canary=fragmented,
         )
+        self._canary_chunks |= present_chunks
         if decision.needs_approval and self.config.approval_callback:
             approved = bool(self.config.approval_callback(tool, args))
             self.recorder.record({"event": "approval", "tool": tool, "approved": approved})

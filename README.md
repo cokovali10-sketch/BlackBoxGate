@@ -47,12 +47,13 @@ python -m unittest discover tests -v          # 13 unit tests
 python -m blackboxgate bench                  # attack/benign benchmark
 ```
 
-Measured on the bundled v0.2 suite (69 attacks, 12 benign scenarios, 25 unit tests,
+Measured on the bundled v0.4 suite (80 attacks, 12 benign scenarios, 30 unit tests,
 plus a Go port in `go-proxy/` with its own `go test` suite):
-**100% of attacks blocked, 0% false positives, ~0.2 ms per scenario,
+**100% of attacks blocked, 0% false positives, ~0.25 ms per scenario,
 all audit hash-chains verify (entries are HMAC-signed; `replay` CLI renders the timeline).**
-Hardening: canary scan decodes base64/rot13/reverse/hex/url-encoded payloads;
-session budgets cap egress calls and secret reads (BBG-008). Policy decisions
+Hardening: canary scan decodes base64/rot13/reverse/hex/url-encoded payloads,
+normalizes case/homoglyphs/separators, and blocks fragmented canary reassembly
+across calls; session budgets cap egress calls and secret reads (BBG-008). Policy decisions
 carry rule IDs (`BBG-001` egress … `BBG-008` budgets — see `blackboxgate/policy.py:RULES`);
 an integration test drives a real subprocess MCP server through the proxy and
 asserts blocked calls never reach it; `tests/live_probe.py` additionally drives
