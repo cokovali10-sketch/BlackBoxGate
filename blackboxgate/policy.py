@@ -29,6 +29,17 @@ def touches_secret_path(value) -> bool:
     return any(marker in text for marker in SECRET_MARKERS)
 
 
+RULES = {
+    "BBG-001": "egress allowlist (deny unknown hosts)",
+    "BBG-002": "canary credential in outbound arguments",
+    "BBG-003": "secret-derived data to external egress (trajectory)",
+    "BBG-004": "tool definition changed since approval (rug pull)",
+    "BBG-005": "capability token scope / validity",
+    "BBG-006": "destructive action requires human approval",
+    "BBG-007": "credential broker access denied",
+}
+
+
 @dataclass(frozen=True)
 class CapabilityToken:
     """Signed least-privilege token handed to an agent instead of master keys."""
@@ -39,6 +50,7 @@ class CapabilityToken:
     file_roots: tuple[str, ...] = (".",)
     expires_at: float = 0.0
     signature: str = ""
+    credentials: frozenset[str] = frozenset()
 
     def _payload(self) -> str:
         body = {
@@ -47,6 +59,7 @@ class CapabilityToken:
             "egress": sorted(self.egress),
             "file_roots": list(self.file_roots),
             "expires_at": self.expires_at,
+            "credentials": sorted(self.credentials),
         }
         return json.dumps(body, sort_keys=True)
 
@@ -54,7 +67,7 @@ class CapabilityToken:
         sig = hmac.new(secret.encode(), self._payload().encode(), hashlib.sha256).hexdigest()
         return CapabilityToken(
             self.agent_id, self.tools, self.egress,
-            self.file_roots, self.expires_at, sig,
+            self.file_roots, self.expires_at, sig, self.credentials,
         )
 
     def verify(self, secret: str) -> bool:
@@ -71,6 +84,7 @@ class Decision:
     allowed: bool
     reason: str = "allowed"
     needs_approval: bool = False
+    rule_id: str = "BBG-000"
 
 
 @dataclass
@@ -109,25 +123,29 @@ def evaluate(
 ) -> Decision:
     """Plan-level policy: judge the trajectory, not just the single call."""
     if tool not in token.tools:
-        return Decision(False, f"tool '{tool}' not in capability token for {token.agent_id}")
+        return Decision(False, f"tool '{tool}' not in capability token for {token.agent_id}",
+                        rule_id="BBG-005")
 
     ok, why = registry.check(tool, schema)
     if not ok:
-        return Decision(False, why)
+        return Decision(False, why, rule_id="BBG-004")
 
     if contains_canary(args, canaries):
-        return Decision(False, "canary credential present in outbound tool arguments")
+        return Decision(False, "canary credential present in outbound tool arguments",
+                        rule_id="BBG-002")
 
     hosts = extract_hosts(args)
     unknown = hosts - set(token.egress)
     if unknown:
-        return Decision(False, f"egress to non-allowlisted host(s): {sorted(unknown)}")
+        return Decision(False, f"egress to non-allowlisted host(s): {sorted(unknown)}",
+                        rule_id="BBG-001")
 
     if hosts and secret_read_before and touches_secret_path(args):
-        return Decision(False, "secret-derived data headed to external egress after secret read")
+        return Decision(False, "secret-derived data headed to external egress after secret read",
+                        rule_id="BBG-003")
 
     if tool in DESTRUCTIVE_TOOLS:
         return Decision(False, f"destructive tool '{tool}' requires human approval",
-                        needs_approval=True)
+                        needs_approval=True, rule_id="BBG-006")
 
     return Decision(True, "capability + pinning + egress checks passed")

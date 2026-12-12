@@ -47,10 +47,13 @@ python -m unittest discover tests -v          # 13 unit tests
 python -m blackboxgate bench                  # attack/benign benchmark
 ```
 
-Measured on the bundled v0.1 suite (8 attacks, 4 benign scenarios):
-**100% of attacks blocked, 0% false positives, ~0.08 ms per scenario,
-all audit hash-chains verify.** Small suite — treat as a smoke benchmark,
-not a security guarantee; the suite grows per release.
+Measured on the bundled v0.1 suite (61 attacks, 12 benign scenarios, 17 unit tests):
+**100% of attacks blocked, 0% false positives, ~0.09 ms per scenario,
+all audit hash-chains verify.** Policy decisions carry rule IDs
+(`BBG-001` egress … `BBG-007` credential broker — see `blackboxgate/policy.py:RULES`);
+an integration test drives a real subprocess MCP server through the proxy and
+asserts blocked calls never reach it. Treat the suite as a smoke benchmark,
+not a security guarantee; it grows per release.
 
 ## Architecture
 

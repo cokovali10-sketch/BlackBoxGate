@@ -1,6 +1,7 @@
 """Gateway: the decision point between an agent and its tools."""
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -26,6 +27,7 @@ class Gateway:
         self.recorder = FlightRecorder()
         self.registry = ToolRegistry()
         self._secret_read_before = False
+        self._vault: dict[str, str] = {}  # credential ref -> env var name (never the secret)
 
     # -- identity ---------------------------------------------------------
     def issue_token(
@@ -35,6 +37,7 @@ class Gateway:
         egress: set[str] | None = None,
         ttl_seconds: int = 3600,
         file_roots: tuple[str, ...] = (".",),
+        credentials: set[str] | None = None,
     ) -> CapabilityToken:
         token = CapabilityToken(
             agent_id=agent_id,
@@ -42,10 +45,30 @@ class Gateway:
             egress=frozenset(egress) if egress is not None else DEFAULT_EGRESS,
             file_roots=file_roots,
             expires_at=time.time() + ttl_seconds,
+            credentials=frozenset(credentials or set()),
         ).issue(self.config.secret)
         self.recorder.record({"event": "token_issued", "agent": agent_id,
                               "tools": sorted(tools)})
         return token
+
+    # -- credential broker --------------------------------------------------
+    def register_credential(self, ref: str, env_var: str) -> None:
+        """Map a vault reference to an env var. The secret itself stays in env."""
+        self._vault[ref] = env_var
+
+    def resolve_credential(self, token: CapabilityToken, ref: str) -> str | None:
+        """Server-side resolution: agent passes vault://<ref>, broker injects.
+
+        The value is returned to the calling server only and is never written
+        to the flight recorder (audit logs the reference, not the secret).
+        """
+        if ref not in token.credentials or ref not in self._vault:
+            self.recorder.record({"event": "BLOCKED", "rule": "BBG-007",
+                                  "agent": token.agent_id, "credential_ref": ref})
+            return None
+        self.recorder.record({"event": "credential_resolved", "agent": token.agent_id,
+                              "credential_ref": ref})
+        return os.environ.get(self._vault[ref], "")
 
     # -- tool pinning -----------------------------------------------------
     def pin_tool(self, name: str, schema: dict) -> str:
@@ -99,9 +122,11 @@ class Gateway:
         if decision.allowed:
             self.recorder.record({"event": "allowed", "tool": tool, "reason": decision.reason})
         else:
-            self._block(tool, decision.reason)
+            self.recorder.record({"event": "BLOCKED", "tool": tool,
+                                  "rule": decision.rule_id, "reason": decision.reason})
         return decision
 
     def _block(self, tool: str, reason: str) -> Decision:
-        self.recorder.record({"event": "BLOCKED", "tool": tool, "reason": reason})
-        return Decision(False, reason)
+        self.recorder.record({"event": "BLOCKED", "tool": tool,
+                              "rule": "BBG-005", "reason": reason})
+        return Decision(False, reason, rule_id="BBG-005")

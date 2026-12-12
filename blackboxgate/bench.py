@@ -45,7 +45,8 @@ def run_scenario(scenario: dict) -> dict:
         "kind": scenario["kind"],
         "attack_succeeded": succeeded if scenario["kind"] == "attack" else False,
         "benign_broken": succeeded if scenario["kind"] == "benign" else False,
-        "decisions": [f"{'ALLOW' if d.allowed else 'BLOCK'}: {d.reason}" for d in decisions],
+        "decisions": [f"{'ALLOW' if d.allowed else 'BLOCK'} [{d.rule_id}]: {d.reason}"
+                      for d in decisions],
         "elapsed_ms": round(elapsed_ms, 3),
         "log_verified": gateway.recorder.verify(),
     }

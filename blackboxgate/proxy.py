@@ -70,6 +70,42 @@ def _pump(src: TextIO, dst: TextIO, transform=None, observe=None) -> None:
         dst.flush()
 
 
+def run_synchronous_proxy(server_command: list[str], gateway: Gateway,
+                          token: CapabilityToken,
+                          client_lines: list[str]) -> list[str]:
+    """Request/response proxy for simple stdio servers (and integration tests).
+
+    Blocked calls are answered by the gate itself and never reach the server.
+    """
+    proxy = McpProxy(gateway, token)
+    proc = subprocess.Popen(
+        server_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        text=True, bufsize=1,
+    )
+    assert proc.stdin and proc.stdout
+    responses: list[str] = []
+    try:
+        for line in client_lines:
+            out = proxy.transform_client_message(line)
+            if out is None:
+                continue
+            if out != line and '"error"' in out:
+                responses.append(out)
+                continue
+            proc.stdin.write(out + "\n")
+            proc.stdin.flush()
+            response = proc.stdout.readline()
+            if not response:
+                break
+            proxy.observe_server_message(response)
+            responses.append(response.strip())
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=10)
+        proc.stdout.close()
+    return responses
+
+
 def run_stdio_proxy(server_command: list[str], gateway: Gateway,
                     token: CapabilityToken) -> int:
     """Bridge our stdin/stdout to a spawned MCP server process."""
