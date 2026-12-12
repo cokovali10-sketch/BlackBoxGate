@@ -90,6 +90,7 @@ honeypot canaries, Helix WAL storage for the audit log.
 ## Roadmap
 
 See [docs/PLAN.md](docs/PLAN.md) — 14-day MVP plan, day by day.
+Launch article draft: [docs/ARTICLE.md](docs/ARTICLE.md) · 60-second demo: [docs/DEMO.md](docs/DEMO.md)
 
 ## License
 
