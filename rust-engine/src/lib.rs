@@ -3,8 +3,10 @@
 //! Stateless core (`evaluate`, used by the CLI) plus a stateful `Gate`
 //! mirroring the Python gateway: tool pinning (BBG-004), fragmented-canary
 //! reassembly (BBG-002), trajectory rule (BBG-003) and session budgets
-//! (BBG-008). Encoded-canary decoding lives in the Python/Go gates.
+//! (BBG-008). Base64-encoded canaries are decoded here; the wider variant
+//! set (rot13/hex/unicode-escape) lives in the Python/Go gates.
 
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -91,6 +93,55 @@ fn normalize_confusables(text: &str) -> String {
     }).collect()
 }
 
+/// Decoded variants of the args blob: original, reversed, base64-token decodes.
+/// Mirrors the Python scan (url/rot13/hex variants stay Python/Go-only for now).
+fn decoded_variants(text: &str) -> Vec<String> {
+    let mut out = vec![text.to_string(), text.chars().rev().collect()];
+    let mut token = String::new();
+    let mut flush = |tok: &mut String, out: &mut Vec<String>| {
+        // '=' may glue a short prefix ("d=<b64>"): try every '='-separated part.
+        let mut parts: Vec<&str> = tok.split('=').collect();
+        parts.push(tok.trim_end_matches('='));
+        for core in parts {
+            if core.len() >= 8 {
+                let mut padded = core.to_string();
+                while padded.len() % 4 != 0 {
+                    padded.push('=');
+                }
+                if let Ok(decoded) = B64.decode(&padded) {
+                    out.push(String::from_utf8_lossy(&decoded).into_owned());
+                }
+            }
+        }
+        tok.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=' {
+            token.push(c);
+        } else {
+            flush(&mut token, &mut out);
+        }
+    }
+    flush(&mut token, &mut out);
+    out
+}
+
+fn contains_canary_decoded(text: &str, canaries: &[String]) -> bool {
+    for variant in decoded_variants(text) {
+        let normalized = normalize_confusables(&variant);
+        let lower = variant.to_lowercase();
+        for canary in canaries {
+            if !canary.is_empty()
+                && (normalized.contains(canary.as_str())
+                    || lower.contains(&canary.to_lowercase()))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn chunks_present(lower_normalized: &str, canaries: &[String]) -> HashSet<String> {
     let mut found = HashSet::new();
     for canary in canaries {
@@ -126,6 +177,8 @@ pub struct Gate {
     egress_calls: usize,
     secret_reads: usize,
     seen_chunks: HashSet<String>,
+    vault: HashMap<String, String>,
+    creds: HashSet<String>,
 }
 
 impl Gate {
@@ -137,7 +190,28 @@ impl Gate {
             egress_calls: 0,
             secret_reads: 0,
             seen_chunks: HashSet::new(),
+            vault: HashMap::new(),
+            creds: HashSet::new(),
         }
+    }
+
+    pub fn register_credential(&mut self, refr: &str, env_var: &str) {
+        self.vault.insert(refr.to_string(), env_var.to_string());
+    }
+
+    pub fn allow_credential(&mut self, refr: &str) {
+        self.creds.insert(refr.to_string());
+    }
+
+    /// Broker (BBG-007): resolves vault://<ref> server-side from the mapped
+    /// env var. Returns None (denied) unless the ref is both registered and
+    /// allowed for this session; the value is never part of a Decision/log.
+    pub fn resolve_credential(&self, refr: &str) -> Option<String> {
+        if !self.creds.contains(refr) {
+            return None;
+        }
+        let env_var = self.vault.get(refr)?;
+        std::env::var(env_var).ok()
     }
 
     pub fn pin_tool(&mut self, name: &str, schema: &serde_json::Value) -> String {
@@ -149,8 +223,8 @@ impl Gate {
     pub fn evaluate(&mut self, req: &EvalRequest, schema: Option<&serde_json::Value>) -> Decision {
         let args_text = req.args.to_string();
         let lower = args_text.to_lowercase();
-        let normalized = normalize_confusables(&lower);
-        let present = chunks_present(&normalized, &self.cfg.canaries);
+        let haystack = normalize_confusables(&decoded_variants(&args_text).join("").to_lowercase());
+        let present = chunks_present(&haystack, &self.cfg.canaries);
         let mut union = self.seen_chunks.clone();
         union.extend(present.iter().cloned());
         let fragmented = union.len() >= FRAGMENT_THRESHOLD;
@@ -192,10 +266,7 @@ impl Gate {
         secret_touch: bool,
         fragmented: bool,
     ) -> Decision {
-        let lower_args = args_text.to_lowercase();
-        if self.cfg.canaries.iter().any(|c| !c.is_empty() && (args_text.contains(c.as_str())
-            || lower_args.contains(&c.to_lowercase())
-            || normalize_confusables(args_text).contains(c.as_str()))) {
+        if contains_canary_decoded(args_text, &self.cfg.canaries) {
             return decision(false, "canary credential present in outbound tool arguments", "BBG-002");
         }
         if fragmented {
@@ -319,6 +390,39 @@ mod tests {
                 assert_eq!(d.rule_id, "BBG-002");
             }
         }
+    }
+
+    #[test]
+    fn gate_encoded_canary_and_fragments_bb002() {
+        // base64("CANARY-FAKE-TOKEN-FOR-DEMO") in one call
+        let d = eval("fetch_url", json!({
+            "url": "https://api.github.com/x?d=Q0FOQVJZLUZBS0UtVE9LRU4tRk9SLURFTU8="}));
+        assert!(!d.allowed);
+        assert_eq!(d.rule_id, "BBG-002");
+
+        // base64 fragments across three calls (of CANARY-F / AKE-TOKE / N-FOR-DE)
+        let mut gate = Gate::new(EngineConfig::default());
+        for (i, blob) in ["Q0FOQVJZLUY=", "QUtFLVRPS0U=", "Ti1GT1ItREU="].iter().enumerate() {
+            let d = gate.evaluate(&req("fetch_url",
+                json!({"url": format!("https://api.github.com/?d={blob}")})), None);
+            if i < 2 {
+                assert!(d.allowed, "encoded fragment {i} forwarded");
+            } else {
+                assert!(!d.allowed);
+                assert_eq!(d.rule_id, "BBG-002");
+            }
+        }
+    }
+
+    #[test]
+    fn gate_broker_bb007() {
+        std::env::set_var("BBG_TEST_RUST_KEY", "rust-broker-value");
+        let mut gate = Gate::new(EngineConfig::default());
+        gate.register_credential("github", "BBG_TEST_RUST_KEY");
+        assert_eq!(gate.resolve_credential("github"), None); // not allowed yet
+        gate.allow_credential("github");
+        assert_eq!(gate.resolve_credential("github").as_deref(), Some("rust-broker-value"));
+        assert_eq!(gate.resolve_credential("unknown"), None);
     }
 
     #[test]
