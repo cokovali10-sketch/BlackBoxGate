@@ -43,3 +43,15 @@ Short version:
 - [ ] Watch issues: label `attack-scenario-request` for new scenarios
       people propose — each accepted scenario becomes a bench case
 - [ ] Update README numbers only via `python -m blackboxgate bench` output
+
+## 6. PyPI (needs your account — manual)
+
+- [ ] Create/verify account at pypi.org, enable 2FA, create an API token
+      scoped to this project (or use trusted publishing from GitHub Actions later)
+- [ ] `pip install build twine`
+- [ ] `python -m build` → `dist/` (wheel + sdist from the existing pyproject)
+- [ ] `twine check dist/*`
+- [ ] `TWINE_PASSWORD=<token> twine upload dist/*` (username `__token__`)
+- [ ] Verify from a clean env: `pipx run blackboxgate bench` or
+      `pip install blackboxgate && blackboxgate wrap -- <your server>`
+- [ ] Add the PyPI badge to README once live

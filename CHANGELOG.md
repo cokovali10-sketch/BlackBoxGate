@@ -3,6 +3,16 @@
 All notable changes to BlackBoxGate. Numbers are measured by the repo's own
 tests/benchmark at each release (see `docs/REPORT.md`).
 
+## [1.4.0] - 2026-12-13
+
+### Added
+- Interactive HITM approval for terminal mode: `BBG_APPROVAL=tty` prompts on
+  stderr and reads the answer from the controlling console (/dev/tty or
+  CONIN$); no console or EOF means deny (fail-closed).
+- `blackboxgate doctor`: checks Python version, policy file, recorder
+  writability, Rust engine binary, upstream reachability; exit 1 on FAIL.
+- PyPI publication steps in `docs/LAUNCH.md` (manual, needs account/token).
+
 ## [1.3.0] - 2026-12-13
 
 ### Added

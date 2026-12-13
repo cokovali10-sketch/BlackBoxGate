@@ -1,8 +1,9 @@
-"""CLI: python -m blackboxgate bench|demo|verify <log>|replay <log>|dashboard <log> [out.html]|serve|wrap -- <cmd>|init [policy.json]
+"""CLI: python -m blackboxgate bench|demo|verify <log>|replay <log>|dashboard <log> [out.html]|serve|wrap -- <cmd>|init [policy.json]|doctor
 
 Signed logs (written by a Gateway) verify with BBG_SECRET env var.
 serve/wrap env: BBG_POLICY (path, default ./blackboxgate-policy.json if present),
-BBG_UPSTREAM, BBG_PORT (8765), BBG_TOOLS, BBG_CREDENTIALS, BBG_LOG.
+BBG_UPSTREAM, BBG_PORT (8765), BBG_TOOLS, BBG_CREDENTIALS, BBG_LOG,
+BBG_APPROVAL=tty (interactive HITM approval on the console, deny otherwise).
 """
 from __future__ import annotations
 
@@ -31,14 +32,24 @@ def _load(path: str) -> FlightRecorder:
     return FlightRecorder.load_and_verify(path, secret=os.environ.get("BBG_SECRET"))
 
 
-def _gateway_and_token(agent_id: str):
-    """Shared serve/wrap setup: policy file > env > defaults."""
+def _effective_config() -> GatewayConfig:
+    """Policy file (BBG_POLICY or ./blackboxgate-policy.json) > env > defaults."""
     policy_path = os.environ.get("BBG_POLICY")
     if not policy_path and Path("blackboxgate-policy.json").exists():
         policy_path = "blackboxgate-policy.json"
     cfg = load_policy_file(policy_path) if policy_path else GatewayConfig()
     if os.environ.get("BBG_LOG") and not cfg.recorder_path:
         cfg.recorder_path = os.environ["BBG_LOG"]
+    if os.environ.get("BBG_APPROVAL") == "tty" and cfg.approval_callback is None:
+        from .approval import make_tty_approval
+
+        cfg.approval_callback = make_tty_approval()
+    return cfg
+
+
+def _gateway_and_token(agent_id: str):
+    """Shared serve/wrap setup: policy file > env > defaults."""
+    cfg = _effective_config()
     gateway = Gateway(cfg)
     env_tools = {t.strip() for t in os.environ.get("BBG_TOOLS", DEFAULT_TOOLS).split(",") if t.strip()}
     tools = set(cfg.allowed_tools) if cfg.allowed_tools else env_tools
@@ -60,6 +71,63 @@ def build_client_config(wrap_command: list[str], name: str = "wrapped-server") -
     if not wrap_command:
         raise ValueError("wrap_command must not be empty")
     return {"mcpServers": {name: {"command": wrap_command[0], "args": list(wrap_command[1:])}}}
+
+
+def _doctor() -> int:
+    import urllib.error
+    import urllib.request
+
+    checks: list[tuple[str, str, str]] = []  # (status, name, detail)
+
+    def report(status: str, name: str, detail: str) -> None:
+        checks.append((status, name, detail))
+
+    report("OK" if sys.version_info >= (3, 10) else "FAIL",
+           "python", f"{sys.version_info.major}.{sys.version_info.minor} (need >=3.10)")
+    cfg = None
+    try:
+        cfg = _effective_config()
+        tools = cfg.allowed_tools or DEFAULT_TOOLS.split(",")
+        report("OK", "policy", f"tools={sorted(tools)}")
+    except Exception as exc:  # bad policy file etc.
+        report("FAIL", "policy", f"{type(exc).__name__}: {exc}")
+
+    log_path = os.environ.get("BBG_LOG") or (cfg.recorder_path if cfg else None)
+    if log_path:
+        parent = Path(log_path).expanduser().parent or Path(".")
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            probe = parent / ".bbg-doctor-probe"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            report("OK", "recorder", f"writable: {log_path}")
+        except OSError as exc:
+            report("FAIL", "recorder", f"{type(exc).__name__}: {exc}")
+    else:
+        report("WARN", "recorder", "BBG_LOG unset (in-memory flight recorder)")
+
+    rust_path = (cfg.rust_engine_path if cfg else None) or os.environ.get("BBG_RUST_ENGINE")
+    if rust_path:
+        report("OK" if Path(rust_path).exists() else "FAIL",
+               "rust-engine", rust_path)
+    else:
+        report("WARN", "rust-engine", "delegation off (BBG_RUST_ENGINE unset)")
+
+    upstream = os.environ.get("BBG_UPSTREAM")
+    if upstream:
+        try:
+            urllib.request.urlopen(upstream, timeout=3)
+            report("OK", "upstream", upstream)
+        except urllib.error.HTTPError:
+            report("OK", "upstream", f"{upstream} (responded with HTTP error)")
+        except Exception as exc:
+            report("FAIL", "upstream", f"{type(exc).__name__}: {exc}")
+    else:
+        report("WARN", "upstream", "BBG_UPSTREAM unset (stdio mode)")
+
+    for status, name, detail in checks:
+        print(f"[{status}] {name}: {detail}")
+    return 1 if any(s == "FAIL" for s, _, _ in checks) else 0
 
 
 def _init(argv: list[str]) -> int:
@@ -128,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
         return _wrap(tail)
     if cmd == "init":
         return _init(argv[1:])
+    if cmd == "doctor":
+        return _doctor()
     print(__doc__)
     return 2
 

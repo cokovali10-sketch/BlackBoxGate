@@ -47,7 +47,7 @@ python -m unittest discover tests -v          # 13 unit tests
 python -m blackboxgate bench                  # attack/benign benchmark
 ```
 
-Measured on the bundled v1.3 suite (161 attacks, 16 benign scenarios, 45 unit tests,
+Measured on the bundled v1.4 suite (161 attacks, 16 benign scenarios, 51 unit tests,
 plus a Go port in `go-proxy/` (8 tests) and a Rust policy engine in `rust-engine/`
 (11 tests, stateful Gate + base64 decoding + broker + persistent recorder included),
 each with its own test suite in CI):
@@ -110,6 +110,11 @@ tools allowlist, egress hosts, canaries, session budgets, credential refs.
 Set `BBG_LOG=audit.jsonl` to persist the signed flight recorder across restarts,
 and open `GET /dashboard` (HTTP mode) to review incidents.
 Docker: `docker run --rm -p 8765:8765 blackboxgate` (entrypoint `blackboxgate`).
+
+Diagnostics: `blackboxgate doctor` checks policy, recorder writability, Rust
+engine binary and upstream reachability (exit 1 on any FAIL).
+Interactive approvals in terminal mode: `BBG_APPROVAL=tty blackboxgate wrap -- …`
+prompts on stderr for destructive tools (reads from the console; deny by default).
 
 ## Transports and tooling
 
