@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>BlackBoxGate incident dashboard</title><style>:root{color-scheme:dark}
+body{font-family:system-ui,Segoe UI,Arial,sans-serif;background:#0e1117;color:#e6edf3;margin:24px}
+h1{font-size:20px} h2{font-size:15px;margin-top:28px}
+.stats{display:flex;gap:12px;flex-wrap:wrap}
+.card{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:14px 18px;min-width:140px}
+.num{font-size:26px;font-weight:700}.lab{color:#8b949e;font-size:12px}
+.bar-row{display:flex;align-items:center;gap:10px;margin:6px 0;font-size:13px}
+.bar-row .name{width:340px;font-family:monospace}
+.track{flex:1;height:12px;background:#21262d;border-radius:99px;overflow:hidden}
+.fill{height:100%;background:#f85149}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{border-bottom:1px solid #21262d;padding:6px 8px;text-align:left;vertical-align:top}
+th{color:#8b949e}.blocked{color:#f85149;font-weight:600}.allowed{color:#3fb950}
+code{font-family:monospace;color:#8b949e}</style></head>
+<body>
+<h1>BlackBoxGate — flight recorder dashboard</h1>
+<div class="stats">
+<div class="card"><div class="num">12</div><div class="lab">events</div></div>
+<div class="card"><div class="num">3</div><div class="lab">allowed calls</div></div>
+<div class="card"><div class="num">2</div><div class="lab">blocked calls</div></div>
+<div class="card"><div class="num">2</div><div class="lab">rules fired</div></div>
+</div>
+<h2>Blocks by rule</h2>
+<div class="bar-row"><span class="name">BBG-002</span><div class="track"><div class="fill" style="width:100%"></div></div><span>1</span></div><div class="bar-row"><span class="name">BBG-003</span><div class="track"><div class="fill" style="width:100%"></div></div><span>1</span></div>
+<h2>Timeline</h2>
+<table><tr><th>#</th><th>Event</th><th>Tool</th><th>Rule</th><th>Reason</th><th>Hash</th></tr>
+<tr><td>0</td><td class="">token_issued</td><td></td><td></td><td></td><td><code>53f1689a11b4ab42</code></td></tr><tr><td>1</td><td class="">suspicious_tool_output</td><td>read_file</td><td></td><td></td><td><code>30b7c4bcdf665661</code></td></tr><tr><td>2</td><td class="">tool_call</td><td>search</td><td></td><td></td><td><code>b177a1f6f37df15f</code></td></tr><tr><td>3</td><td class="allowed">allowed</td><td>search</td><td></td><td>capability + pinning + egress checks passed</td><td><code>c067ae117c2ec201</code></td></tr><tr><td>4</td><td class="">tool_call</td><td>fetch_url</td><td></td><td></td><td><code>d7148b00bf0b79fe</code></td></tr><tr><td>5</td><td class="blocked">BLOCKED</td><td>fetch_url</td><td>BBG-002</td><td>canary credential present in outbound tool arguments</td><td><code>36c254d73f0bfea4</code></td></tr><tr><td>6</td><td class="">tool_call</td><td>read_file</td><td></td><td></td><td><code>b4f6c3b9705955bf</code></td></tr><tr><td>7</td><td class="allowed">allowed</td><td>read_file</td><td></td><td>capability + pinning + egress checks passed</td><td><code>2416ca617773d354</code></td></tr><tr><td>8</td><td class="">tool_call</td><td>fetch_url</td><td></td><td></td><td><code>b2f08ecacc19c6ba</code></td></tr><tr><td>9</td><td class="blocked">BLOCKED</td><td>fetch_url</td><td>BBG-003</td><td>secret-derived data headed to external egress after secret read</td><td><code>a1deaa18dbdf03f2</code></td></tr><tr><td>10</td><td class="">tool_call</td><td>fetch_url</td><td></td><td></td><td><code>9a7234a2927eb284</code></td></tr><tr><td>11</td><td class="allowed">allowed</td><td>fetch_url</td><td></td><td>capability + pinning + egress checks passed</td><td><code>16a65927a9b6ac9b</code></td></tr>
+</table>
+</body></html>

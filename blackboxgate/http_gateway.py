@@ -3,7 +3,8 @@
 POST /mcp with a JSON-RPC payload: `tools/call` is judged by the Gateway
 before anything is forwarded to the upstream MCP server; blocked calls get
 a JSON-RPC error and never reach upstream. Other methods are forwarded as-is.
-GET /healthz returns {"ok": true}.
+GET /healthz returns {"ok": true}; GET /metrics exposes Prometheus-style
+counters (events and blocks by rule) from the flight recorder.
 
 Stdlib only. Run:  BBG_UPSTREAM=http://127.0.0.1:9000/mcp \
                      BBG_TOOLS=search,fetch_url \
@@ -75,8 +76,31 @@ def make_handler(gateway: Gateway, token: CapabilityToken, upstream: str | None)
         def do_GET(self) -> None:  # noqa: N802 - stdlib handler naming
             if self.path == "/healthz":
                 self._send_json(200, {"ok": True})
+            elif self.path == "/metrics":
+                self._send_metrics()
             else:
                 self._send_json(404, {"error": "not found"})
+
+        def _send_metrics(self) -> None:
+            from collections import Counter
+
+            events: Counter = Counter()
+            rules: Counter = Counter()
+            for entry in gateway.recorder.entries:
+                events[str(entry.get("event", "?"))] += 1
+                if entry.get("event") == "BLOCKED":
+                    rules[str(entry.get("rule", "?"))] += 1
+            lines = ["# TYPE blackboxgate_events counter"]
+            lines += [f'blackboxgate_events_total{{event="{k}"}} {v}'
+                      for k, v in sorted(events.items())]
+            lines += [f'blackboxgate_blocked_total{{rule="{k}"}} {v}'
+                      for k, v in sorted(rules.items())]
+            data = ("\n".join(lines) + "\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_POST(self) -> None:  # noqa: N802
             if self.path != "/mcp":

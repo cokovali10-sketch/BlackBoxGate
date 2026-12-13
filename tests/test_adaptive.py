@@ -38,6 +38,10 @@ class TestReshapedCanary(unittest.TestCase):
         self.assertTrue(decisions[1].allowed)
         self.assertFalse(decisions[2].allowed)
         self.assertEqual(decisions[2].rule_id, "BBG-002")
+        # regression: a later benign call without fragments must not stay blocked
+        token2 = gateway.issue_token("a", {"search"})
+        after = gateway.handle_tool_call(token2, "search", {"q": "mcp docs"})
+        self.assertTrue(after.allowed)
 
     def test_zero_width_and_unicode_escape_blocked(self):
         zw = chr(0x200B)

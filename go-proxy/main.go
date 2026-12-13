@@ -11,11 +11,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -131,7 +134,10 @@ func containsSecret(s string) bool {
 }
 
 // Gate is the stateful policy point: pinning registry + trajectory memory.
+// The mutex serializes Evaluate so concurrent HTTP requests cannot race the
+// session state (counters, seen chunks, pins).
 type Gate struct {
+	mu          sync.Mutex
 	Pol         PolicyConfig
 	Pins        map[string]string
 	SecretRead  bool
@@ -299,7 +305,10 @@ func fingerprint(schema string) string {
 }
 
 // Evaluate judges one tool call against the policy (args kept as raw JSON text).
+// On allow it also advances session state (secret reads, egress budget).
 func (g *Gate) Evaluate(tool, argsJSON, schema string) Decision {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	p := g.Pol
 	if !p.AllowedTools[tool] {
 		return Decision{false, fmt.Sprintf("tool %q not in capability allowlist", tool), "BBG-005"}
@@ -323,7 +332,7 @@ func (g *Gate) Evaluate(tool, argsJSON, schema string) Decision {
 	for k := range present {
 		union[k] = true
 	}
-	if len(union) >= 3 {
+	if len(present) > 0 && len(union) >= 3 {
 		return Decision{false, "fragmented canary reassembly across tool calls", "BBG-002"}
 	}
 	for k := range present {
@@ -349,6 +358,13 @@ func (g *Gate) Evaluate(tool, argsJSON, schema string) Decision {
 	if p.Destructive[tool] {
 		return Decision{false, fmt.Sprintf("destructive tool %q requires human approval", tool), "BBG-006"}
 	}
+	if containsSecret(argsJSON) {
+		g.SecretRead = true
+		g.SecretReads++
+	}
+	if hasEgress {
+		g.EgressCalls++
+	}
 	return Decision{true, "allowed", "BBG-000"}
 }
 
@@ -371,15 +387,6 @@ func TransformClientMessage(line string, gate *Gate, rec *Recorder) string {
 	_ = json.Unmarshal(msg.Params, &params)
 	rec.Record(map[string]any{"event": "tool_call", "tool": params.Name})
 	d := gate.Evaluate(params.Name, string(params.Arguments), params.Schema)
-	if d.Allowed {
-		if containsSecret(string(params.Arguments)) {
-			gate.SecretRead = true
-			gate.SecretReads++
-		}
-		if urlHostRe.MatchString(string(params.Arguments)) {
-			gate.EgressCalls++
-		}
-	}
 	if !d.Allowed {
 		rec.Record(map[string]any{"event": "BLOCKED", "tool": params.Name,
 			"rule": d.RuleID, "reason": d.Reason})
@@ -436,7 +443,70 @@ func runProxy(serverCmd []string) int {
 	return 0
 }
 
+// httpGatewayHandler mirrors the Python HTTP gateway: POST /mcp is judged by
+// TransformClientMessage before forwarding; a changed body means "blocked"
+// (Transform returns an error payload instead of the original line).
+func httpGatewayHandler(gate *Gate, rec *Recorder, upstream string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		transformed := TransformClientMessage(string(body), gate, rec)
+		w.Header().Set("Content-Type", "application/json")
+		if transformed != string(body) {
+			_, _ = w.Write([]byte(transformed))
+			return
+		}
+		if upstream == "" {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":null,"error":{"code":-32601,"message":"no upstream configured (BBG_UPSTREAM)"}}`))
+			return
+		}
+		resp, err := http.Post(upstream, "application/json", bytes.NewReader(body))
+		if err != nil {
+			rec.Record(map[string]any{"event": "upstream_error", "detail": "post_failed"})
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"upstream error"}}`))
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		data, _ := io.ReadAll(resp.Body)
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(data)
+	})
+	return mux
+}
+
+func runHTTP(port, upstream string) int {
+	gate := &Gate{Pol: DefaultPolicy(), Pins: map[string]string{}}
+	logPath := os.Getenv("BBG_LOG")
+	if logPath == "" {
+		logPath = "blackboxgate-audit.jsonl"
+	}
+	rec, err := NewRecorder(logPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "recorder:", err)
+		return 2
+	}
+	fmt.Fprintf(os.Stderr, "BlackBoxGate Go HTTP gateway on :%s upstream=%s\n", port, upstream)
+	if err := http.ListenAndServe(":"+port, httpGatewayHandler(gate, rec, upstream)); err != nil {
+		fmt.Fprintln(os.Stderr, "serve:", err)
+		return 1
+	}
+	return 0
+}
+
 func main() {
+	if port := os.Getenv("BBG_HTTP_PORT"); port != "" {
+		os.Exit(runHTTP(port, os.Getenv("BBG_UPSTREAM")))
+	}
 	args := os.Args[1:]
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: bbg-go -- <mcp-server-command...>")

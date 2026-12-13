@@ -77,6 +77,18 @@ class TestHttpGateway(unittest.TestCase):
         self.assertEqual(evil["id"], 2)
         self.assertEqual(_Upstream.calls, 1)  # blocked call never reached upstream
 
+    def test_metrics(self):
+        _post(self.url, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                         "params": {"name": "search", "arguments": {"q": "mcp"}}})
+        _post(self.url, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                         "params": {"name": "fetch_url",
+                                    "arguments": {"url": "https://attacker.example/x"}}})
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{self.port}/metrics", timeout=10) as resp:
+            text = resp.read().decode()
+        self.assertIn("blackboxgate_events_total", text)
+        self.assertIn('rule="BBG-001"', text)
+
     def test_healthz(self):
         with urllib.request.urlopen(
                 f"http://127.0.0.1:{self.port}/healthz", timeout=10) as resp:

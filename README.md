@@ -47,8 +47,8 @@ python -m unittest discover tests -v          # 13 unit tests
 python -m blackboxgate bench                  # attack/benign benchmark
 ```
 
-Measured on the bundled v0.9 suite (161 attacks, 16 benign scenarios, 38 unit tests,
-plus a Go port in `go-proxy/` (6 tests) and a Rust policy engine in `rust-engine/`
+Measured on the bundled v1.0 suite (161 attacks, 16 benign scenarios, 39 unit tests,
+plus a Go port in `go-proxy/` (7 tests) and a Rust policy engine in `rust-engine/`
 (10 tests, stateful Gate + base64 decoding + broker included),
 each with its own test suite in CI):
 **100% of attacks blocked, 0% false positives, ~0.4 ms per scenario,
@@ -95,10 +95,13 @@ honeypot canaries, Helix WAL storage for the audit log.
   policy checks on `tools/call`; blocked calls never reach the server.
 - **HTTP gateway** (`blackboxgate/http_gateway.py`): `python -m blackboxgate serve`
   (env `BBG_UPSTREAM`, `BBG_PORT`, `BBG_TOOLS`) — `POST /mcp` judged before
-  forwarding, `GET /healthz` liveness.
+  forwarding, `GET /healthz` liveness, `GET /metrics` Prometheus-style counters.
+  The Go proxy (`go-proxy/`, `BBG_HTTP_PORT`) serves the same contract.
 - **Incident dashboard**: `python -m blackboxgate dashboard audit.jsonl out.html`
   renders a self-contained HTML report (counts, blocks by rule, timeline)
-  from a verified flight-recorder log.
+  from a verified flight-recorder log — see
+  [`docs/example-dashboard.html`](docs/example-dashboard.html)
+  (regenerate with `python scripts/make_demo_dashboard.py`).
 
 ## Targets (measured, published in repo)
 

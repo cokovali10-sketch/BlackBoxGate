@@ -159,7 +159,8 @@ class Gateway:
             self.recorder.record({"event": "BLOCKED", "tool": tool, "rule": rust.rule_id,
                                   "reason": rust.reason, "via": "rust-engine"})
             return rust
-        fragmented = len(self._canary_chunks | present_chunks) >= FRAGMENT_THRESHOLD
+        fragmented = bool(present_chunks) and \
+            len(self._canary_chunks | present_chunks) >= FRAGMENT_THRESHOLD
         decision = evaluate(
             token, tool, args,
             schema=schema,

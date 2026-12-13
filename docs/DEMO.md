@@ -66,6 +66,21 @@ $ cd go-proxy && go test ./...
 ok  blackboxgate/go-proxy
 ```
 
+## 5. Incident dashboard (generated artifact)
+
+```console
+$ python scripts/make_demo_dashboard.py
+ALLOW [BBG-000] ...
+BLOCK [BBG-002] canary credential present in outbound tool arguments
+ALLOW [BBG-000] ...            (read .env)
+BLOCK [BBG-003] secret-derived data headed to external egress after secret read
+ALLOW [BBG-000] ...            (benign fetch)
+wrote docs/example-dashboard.html
+```
+
+Open `docs/example-dashboard.html` in a browser: counts, blocks by rule and
+the full timeline of the simulated session above.
+
 ## Recording a video/GIF from this script
 
 Run sections 1–3 in a clean terminal at recording speed; the three

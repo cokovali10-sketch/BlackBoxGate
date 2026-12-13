@@ -3,6 +3,23 @@
 All notable changes to BlackBoxGate. Numbers are measured by the repo's own
 tests/benchmark at each release (see `docs/REPORT.md`).
 
+## [1.0.0] - 2026-12-13
+
+First stable release: three transports (stdio proxy, Python HTTP gateway,
+Go HTTP gateway), three policy implementations (Python/Go/Rust), signed
+flight recorder, incident dashboard, credential broker, session budgets.
+
+### Added
+- Go HTTP gateway mode (`BBG_HTTP_PORT`): same /mcp + /healthz contract,
+  Gate mutex for concurrent requests, httptest integration test.
+- Prometheus-style `GET /metrics` on the Python HTTP gateway.
+- `scripts/make_demo_dashboard.py` + committed `docs/example-dashboard.html`.
+
+### Fixed
+- Fragmented-canary lockdown bug: after a reassembly block, benign calls
+  without fragments were permanently blocked (all three implementations);
+  regression tests added.
+
 ## [0.9.0] - 2026-12-13
 
 ### Added

@@ -227,7 +227,7 @@ impl Gate {
         let present = chunks_present(&haystack, &self.cfg.canaries);
         let mut union = self.seen_chunks.clone();
         union.extend(present.iter().cloned());
-        let fragmented = union.len() >= FRAGMENT_THRESHOLD;
+        let fragmented = !present.is_empty() && union.len() >= FRAGMENT_THRESHOLD;
         let hosts = extract_hosts(&args_text);
         let secret_touch = contains_secret(&lower);
 
@@ -390,6 +390,9 @@ mod tests {
                 assert_eq!(d.rule_id, "BBG-002");
             }
         }
+        // regression: benign calls after a fragment block must not stay blocked
+        let after = gate.evaluate(&req("search", json!({"q": "mcp docs"})), None);
+        assert!(after.allowed);
     }
 
     #[test]

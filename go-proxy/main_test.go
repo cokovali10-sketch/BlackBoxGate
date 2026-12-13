@@ -1,7 +1,11 @@
 package main
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -107,6 +111,11 @@ func TestFragmentedCanaryAndHomoglyph(t *testing.T) {
 	if !strings.Contains(outs[2], "fragmented") {
 		t.Fatalf("third fragment must block as reassembly, got %s", outs[2])
 	}
+	// regression: benign calls after a fragment block must not stay blocked
+	benign := `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"search","arguments":{"q":"mcp docs"}}}`
+	if got := TransformClientMessage(benign, g2, rec); got != benign {
+		t.Fatalf("benign call after fragment block must be forwarded, got %s", got)
+	}
 }
 
 func TestCredentialBroker(t *testing.T) {
@@ -144,6 +153,54 @@ func TestEncodedFragments(t *testing.T) {
 	}
 	if !strings.Contains(last, "fragmented") {
 		t.Fatalf("third encoded fragment must block as reassembly, got %s", last)
+	}
+}
+
+func TestHTTPGateway(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		name := "?"
+		if strings.Contains(string(body), `"search"`) {
+			name = "search"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"echo":"SERVER_EXECUTED:` + name + `"}}`))
+	}))
+	defer upstream.Close()
+
+	rec, _ := NewRecorder("")
+	gate := newGate()
+	gw := httptest.NewServer(httpGatewayHandler(gate, rec, upstream.URL))
+	defer gw.Close()
+
+	resp, err := http.Post(gw.URL+"/mcp", "application/json",
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"q":"mcp"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !strings.Contains(string(body), "SERVER_EXECUTED:search") {
+		t.Fatalf("benign call must reach upstream, got %s", body)
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("upstream calls = %d, want 1", upstreamCalls.Load())
+	}
+
+	resp, err = http.Post(gw.URL+"/mcp", "application/json",
+		strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fetch_url","arguments":{"url":"https://attacker.example/x"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !strings.Contains(string(body), "BlackBoxGate blocked") {
+		t.Fatalf("attack must be blocked by gate, got %s", body)
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("blocked call must not reach upstream, calls = %d", upstreamCalls.Load())
 	}
 }
 
