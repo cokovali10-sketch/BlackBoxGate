@@ -4,4 +4,4 @@ from .policy import CapabilityToken, Decision
 from .recorder import FlightRecorder
 
 __all__ = ["Gateway", "FileVault", "CapabilityToken", "Decision", "FlightRecorder"]
-__version__ = "0.8.0"
+__version__ = "0.9.0"

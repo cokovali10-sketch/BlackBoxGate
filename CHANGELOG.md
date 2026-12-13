@@ -3,6 +3,16 @@
 All notable changes to BlackBoxGate. Numbers are measured by the repo's own
 tests/benchmark at each release (see `docs/REPORT.md`).
 
+## [0.9.0] - 2026-12-13
+
+### Added
+- HTTP gateway (`blackboxgate/http_gateway.py`, `python -m blackboxgate serve`):
+  Streamable-HTTP-style POST /mcp with policy checks before forwarding,
+  GET /healthz; blocked calls never reach upstream (integration-tested).
+- Incident dashboard (`blackboxgate/dashboard.py`, CLI `dashboard <log>`):
+  self-contained HTML from a verified flight-recorder log — counts, blocks
+  by rule, escaped timeline.
+
 ## [0.8.0] - 2026-12-13
 
 ### Added

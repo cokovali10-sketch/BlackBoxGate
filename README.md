@@ -47,7 +47,7 @@ python -m unittest discover tests -v          # 13 unit tests
 python -m blackboxgate bench                  # attack/benign benchmark
 ```
 
-Measured on the bundled v0.8 suite (161 attacks, 16 benign scenarios, 34 unit tests,
+Measured on the bundled v0.9 suite (161 attacks, 16 benign scenarios, 38 unit tests,
 plus a Go port in `go-proxy/` (6 tests) and a Rust policy engine in `rust-engine/`
 (10 tests, stateful Gate + base64 decoding + broker included),
 each with its own test suite in CI):
@@ -77,7 +77,7 @@ flowchart LR
     subgraph Agent["AI Agent (Cursor / Claude / custom)"]
         A[LLM + tools]
     end
-    A -->|"MCP stdio / HTTP"| G["BlackBoxGate proxy (Python MVP, Go port planned)"]
+    A -->|"MCP stdio proxy / HTTP gateway"| G["BlackBoxGate (Python gateway, Go proxy, Rust engine)"]
     G -->|"capability check"| P["Policy engine: identity, pinning, trajectory"]
     P -->|"allow + sign"| T["Tools / MCP servers"]
     P -->|"block + alarm"| H["Human approval (HITM)"]
@@ -88,6 +88,17 @@ flowchart LR
 Built on the author's security stack: FORGE (MCP tooling) as the first protected
 client, Qorvex-style sandbox policies, ThreatForge detection rules, ApexGuard
 honeypot canaries, Helix WAL storage for the audit log.
+
+## Transports and tooling
+
+- **MCP stdio proxy** (`blackboxgate/proxy.py`): transparent line forwarding with
+  policy checks on `tools/call`; blocked calls never reach the server.
+- **HTTP gateway** (`blackboxgate/http_gateway.py`): `python -m blackboxgate serve`
+  (env `BBG_UPSTREAM`, `BBG_PORT`, `BBG_TOOLS`) — `POST /mcp` judged before
+  forwarding, `GET /healthz` liveness.
+- **Incident dashboard**: `python -m blackboxgate dashboard audit.jsonl out.html`
+  renders a self-contained HTML report (counts, blocks by rule, timeline)
+  from a verified flight-recorder log.
 
 ## Targets (measured, published in repo)
 

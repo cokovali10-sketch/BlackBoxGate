@@ -207,6 +207,17 @@ cd go-proxy && go test ./...            # Go-порт
 - Актуально: кода **2 677 строк** (Python 1 676 + Go 577 + Rust 424), атак **161** (+16 benign),
   тестов **34 Python + 6 Go + 10 Rust = 50**.
 
+## 17. v0.9.0: HTTP-шлюз и дашборд инцидентов
+
+- **HTTP gateway** (`blackboxgate/http_gateway.py`, CLI `serve`): POST /mcp с
+  проверкой tools/call до форварда в upstream, GET /healthz; интеграционный тест
+  с реальным локальным upstream-сервером (benign доходит, атака не доходит — счётчик вызовов).
+- **Dashboard** (`blackboxgate/dashboard.py`, CLI `dashboard <log> [out.html]`):
+  самодостаточный HTML из верифицированного лога — счётчики, блоки по правилам,
+  таймлайн; все поля экранируются (тест на `<script>` в имени тула).
+- Актуально: кода **2 964 строки** (Python 1 963 + Go 577 + Rust 424), атак **161** (+16 benign),
+  тестов **38 Python + 6 Go + 10 Rust = 54**.
+
 ## 9. Вывод одной фразой
 
 BlackBoxGate за 6 коммитов собрал рабочий контур «агент → гейт → инструменты»

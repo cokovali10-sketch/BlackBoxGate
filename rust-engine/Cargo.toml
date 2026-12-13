@@ -1,6 +1,6 @@
 [package]
 name = "blackboxgate-engine"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 description = "BlackBoxGate Rust policy engine (phase 3): same BBG rules as the Python/Go gates"
 license = "MIT"
