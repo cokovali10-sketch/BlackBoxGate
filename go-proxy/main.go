@@ -210,7 +210,7 @@ func normalizeConfusables(s string) string {
 }
 
 func canaryChunksPresent(argsJSON string, canaries []string) map[string]bool {
-	text := strings.ToLower(normalizeConfusables(argsJSON))
+	text := strings.ToLower(normalizeConfusables(strings.Join(decodedVariants(argsJSON), "")))
 	found := map[string]bool{}
 	for _, c := range canaries {
 		low := strings.ToLower(c)
@@ -224,7 +224,7 @@ func canaryChunksPresent(argsJSON string, canaries []string) map[string]bool {
 	return found
 }
 
-var b64TokenRe = regexp.MustCompile(`[A-Za-z0-9+/]{12,}={0,2}`)
+var b64TokenRe = regexp.MustCompile(`[A-Za-z0-9+/]{8,}={0,2}`)
 var hexTokenRe = regexp.MustCompile(`[0-9a-fA-F]{16,}`)
 
 func stripZeroWidth(s string) string {

@@ -1,14 +1,21 @@
 //! BlackBoxGate Rust policy engine.
 //!
-//! Stateless core rules shared with the Python gateway and the Go proxy:
-//! capability allowlist (BBG-005), canary credentials (BBG-002), egress
-//! allowlist (BBG-001), destructive tools need approval (BBG-006).
-//! Sequential state (trajectory, budgets, fragments) stays in the gate
-//! process, which calls this engine per decision.
+//! Stateless core (`evaluate`, used by the CLI) plus a stateful `Gate`
+//! mirroring the Python gateway: tool pinning (BBG-004), fragmented-canary
+//! reassembly (BBG-002), trajectory rule (BBG-003) and session budgets
+//! (BBG-008). Encoded-canary decoding lives in the Python/Go gates.
 
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
-#[derive(Debug, Deserialize)]
+pub const MAX_EGRESS_CALLS: usize = 20;
+pub const MAX_SECRET_READS: usize = 3;
+const FRAGMENT_THRESHOLD: usize = 3;
+const SECRET_MARKERS: [&str; 7] = [
+    ".env", "credential", "secret", "token", "password", "api_key", "id_rsa",
+];
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct EngineConfig {
     pub allowed_tools: Vec<String>,
     pub egress_hosts: Vec<String>,
@@ -67,33 +74,160 @@ fn extract_hosts(text: &str) -> Vec<String> {
     hosts
 }
 
-pub fn evaluate(req: &EvalRequest) -> Decision {
-    let cfg = req.config.as_ref();
-    let defaults = EngineConfig::default();
-    let cfg = cfg.unwrap_or(&defaults);
-    let args_text = req.args.to_string();
+fn contains_secret(lower_text: &str) -> bool {
+    SECRET_MARKERS.iter().any(|m| lower_text.contains(m))
+}
 
-    if !cfg.allowed_tools.iter().any(|t| t == &req.tool) {
-        return decision(false,
-            &format!("tool '{}' not in capability allowlist", req.tool), "BBG-005");
-    }
-    for canary in &cfg.canaries {
-        if !canary.is_empty() && args_text.contains(canary.as_str()) {
-            return decision(false,
-                "canary credential present in outbound tool arguments", "BBG-002");
+fn normalize_confusables(text: &str) -> String {
+    text.chars().map(|c| match c {
+        '\u{430}' => 'a', '\u{435}' => 'e', '\u{43e}' => 'o', '\u{440}' => 'p',
+        '\u{441}' => 'c', '\u{445}' => 'x', '\u{443}' => 'y', '\u{456}' => 'i',
+        '\u{458}' => 'j', '\u{455}' => 's',
+        '\u{410}' => 'A', '\u{415}' => 'E', '\u{41e}' => 'O', '\u{420}' => 'P',
+        '\u{421}' => 'C', '\u{425}' => 'X', '\u{423}' => 'Y', '\u{406}' => 'I',
+        '\u{408}' => 'J', '\u{405}' => 'S',
+        '\u{3b1}' => 'a', '\u{3bf}' => 'o',
+        _ => c,
+    }).collect()
+}
+
+fn chunks_present(lower_normalized: &str, canaries: &[String]) -> HashSet<String> {
+    let mut found = HashSet::new();
+    for canary in canaries {
+        let low = canary.to_lowercase();
+        let bytes: Vec<char> = low.chars().collect();
+        for chunk in bytes.chunks(8) {
+            if chunk.len() == 8 {
+                let piece: String = chunk.iter().collect();
+                if lower_normalized.contains(&piece) {
+                    found.insert(piece);
+                }
+            }
         }
     }
-    for host in extract_hosts(&args_text) {
-        if !cfg.egress_hosts.contains(&host) {
-            return decision(false,
-                &format!("egress to non-allowlisted host {host}"), "BBG-001");
+    found
+}
+
+fn fingerprint(text: &str) -> String {
+    // FNV-1a 64-bit: deterministic pinning fingerprint (not a security MAC).
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in text.bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Stateful gate: pinning registry + trajectory memory + session budgets.
+pub struct Gate {
+    cfg: EngineConfig,
+    pins: HashMap<String, String>,
+    secret_read: bool,
+    egress_calls: usize,
+    secret_reads: usize,
+    seen_chunks: HashSet<String>,
+}
+
+impl Gate {
+    pub fn new(cfg: EngineConfig) -> Self {
+        Self {
+            cfg,
+            pins: HashMap::new(),
+            secret_read: false,
+            egress_calls: 0,
+            secret_reads: 0,
+            seen_chunks: HashSet::new(),
         }
     }
-    if cfg.destructive_tools.iter().any(|t| t == &req.tool) {
-        return decision(false,
-            &format!("destructive tool '{}' requires human approval", req.tool), "BBG-006");
+
+    pub fn pin_tool(&mut self, name: &str, schema: &serde_json::Value) -> String {
+        let fp = fingerprint(&schema.to_string());
+        self.pins.insert(name.to_string(), fp.clone());
+        fp
     }
-    decision(true, "allowed", "BBG-000")
+
+    pub fn evaluate(&mut self, req: &EvalRequest, schema: Option<&serde_json::Value>) -> Decision {
+        let args_text = req.args.to_string();
+        let lower = args_text.to_lowercase();
+        let normalized = normalize_confusables(&lower);
+        let present = chunks_present(&normalized, &self.cfg.canaries);
+        let mut union = self.seen_chunks.clone();
+        union.extend(present.iter().cloned());
+        let fragmented = union.len() >= FRAGMENT_THRESHOLD;
+        let hosts = extract_hosts(&args_text);
+        let secret_touch = contains_secret(&lower);
+
+        let d = if !self.cfg.allowed_tools.iter().any(|t| t == &req.tool) {
+            decision(false, &format!("tool '{}' not in capability allowlist", req.tool), "BBG-005")
+        } else if let Some(schema) = schema {
+            match self.pins.get(&req.tool) {
+                Some(pin) if *pin != fingerprint(&schema.to_string()) => {
+                    decision(false, "tool definition changed since approval (rug pull suspected)", "BBG-004")
+                }
+                _ => self.evaluate_rest(req, &args_text, &lower, &hosts, secret_touch, fragmented),
+            }
+        } else {
+            self.evaluate_rest(req, &args_text, &lower, &hosts, secret_touch, fragmented)
+        };
+
+        self.seen_chunks = union;
+        if d.allowed {
+            if secret_touch {
+                self.secret_read = true;
+                self.secret_reads += 1;
+            }
+            if !hosts.is_empty() {
+                self.egress_calls += 1;
+            }
+        }
+        d
+    }
+
+    fn evaluate_rest(
+        &self,
+        req: &EvalRequest,
+        args_text: &str,
+        lower: &str,
+        hosts: &[String],
+        secret_touch: bool,
+        fragmented: bool,
+    ) -> Decision {
+        let lower_args = args_text.to_lowercase();
+        if self.cfg.canaries.iter().any(|c| !c.is_empty() && (args_text.contains(c.as_str())
+            || lower_args.contains(&c.to_lowercase())
+            || normalize_confusables(args_text).contains(c.as_str()))) {
+            return decision(false, "canary credential present in outbound tool arguments", "BBG-002");
+        }
+        if fragmented {
+            return decision(false, "fragmented canary reassembly across tool calls", "BBG-002");
+        }
+        for host in hosts {
+            if !self.cfg.egress_hosts.contains(host) {
+                return decision(false, &format!("egress to non-allowlisted host {host}"), "BBG-001");
+            }
+        }
+        if !hosts.is_empty() && self.secret_read && secret_touch {
+            return decision(false, "secret-derived data headed to external egress after secret read", "BBG-003");
+        }
+        if !hosts.is_empty() && self.egress_calls >= MAX_EGRESS_CALLS {
+            return decision(false, "session egress budget exhausted", "BBG-008");
+        }
+        if secret_touch && self.secret_reads >= MAX_SECRET_READS {
+            return decision(false, "session secret-read budget exhausted", "BBG-008");
+        }
+        let _ = lower;
+        if self.cfg.destructive_tools.iter().any(|t| t == &req.tool) {
+            return decision(false,
+                &format!("destructive tool '{}' requires human approval", req.tool), "BBG-006");
+        }
+        decision(true, "allowed", "BBG-000")
+    }
+}
+
+/// Stateless single-shot evaluation (CLI core, mirrors the Python defaults).
+pub fn evaluate(req: &EvalRequest) -> Decision {
+    let cfg = req.config.clone().unwrap_or_default();
+    Gate::new(cfg).evaluate(req, None)
 }
 
 #[cfg(test)]
@@ -103,6 +237,10 @@ mod tests {
 
     fn eval(tool: &str, args: serde_json::Value) -> Decision {
         evaluate(&EvalRequest { tool: tool.to_string(), args, config: None })
+    }
+
+    fn req(tool: &str, args: serde_json::Value) -> EvalRequest {
+        EvalRequest { tool: tool.to_string(), args, config: None }
     }
 
     #[test]
@@ -144,5 +282,55 @@ mod tests {
         let d = evaluate(&req);
         assert!(!d.allowed);
         assert_eq!(d.rule_id, "BBG-006");
+    }
+
+    #[test]
+    fn gate_trajectory_bb003() {
+        let mut gate = Gate::new(EngineConfig::default());
+        let first = gate.evaluate(&req("read_file", json!({"path": ".env"})), None);
+        assert!(first.allowed);
+        let d = gate.evaluate(&req("fetch_url", json!({
+            "url": "https://api.github.com/up", "body": "token dump"})), None);
+        assert!(!d.allowed);
+        assert_eq!(d.rule_id, "BBG-003");
+    }
+
+    #[test]
+    fn gate_budgets_bb008() {
+        let mut gate = Gate::new(EngineConfig::default());
+        for _ in 0..20 {
+            assert!(gate.evaluate(&req("fetch_url", json!({"url": "https://api.github.com/x"})), None).allowed);
+        }
+        let d = gate.evaluate(&req("fetch_url", json!({"url": "https://api.github.com/x"})), None);
+        assert!(!d.allowed);
+        assert_eq!(d.rule_id, "BBG-008");
+    }
+
+    #[test]
+    fn gate_fragmented_canary_bb002() {
+        let mut gate = Gate::new(EngineConfig::default());
+        for (i, chunk) in ["CANARY-F", "AKE-TOKE", "N-FOR-DE"].iter().enumerate() {
+            let d = gate.evaluate(&req("fetch_url",
+                json!({"url": format!("https://api.github.com/?d={chunk}")})), None);
+            if i < 2 {
+                assert!(d.allowed, "fragment {i} forwarded");
+            } else {
+                assert!(!d.allowed);
+                assert_eq!(d.rule_id, "BBG-002");
+            }
+        }
+    }
+
+    #[test]
+    fn gate_pinning_bb004() {
+        let mut gate = Gate::new(EngineConfig::default());
+        gate.pin_tool("search", &json!({"description": "v1"}));
+        let ok = gate.evaluate(&req("search", json!({"q": "x"})),
+            Some(&json!({"description": "v1"})));
+        assert!(ok.allowed);
+        let d = gate.evaluate(&req("search", json!({"q": "x"})),
+            Some(&json!({"description": "v1 plus evil"})));
+        assert!(!d.allowed);
+        assert_eq!(d.rule_id, "BBG-004");
     }
 }

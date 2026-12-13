@@ -22,7 +22,7 @@ is read by the coding agent. Without the gate the credential leaves the machine;
 with BlackBoxGate the call is blocked (BBG-002 canary / BBG-001 egress) and the
 attempt is in the signed flight recorder.
 
-## 2. Benchmark: 91 attacks, 12 benign scenarios
+## 2. Benchmark: 101 attacks, 14 benign scenarios
 
 ```console
 $ python -m blackboxgate bench

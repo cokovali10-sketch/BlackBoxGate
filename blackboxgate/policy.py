@@ -42,7 +42,7 @@ def _decoded_variants(text: str) -> list[str]:
         out.append(codecs.decode(text, "rot_13"))
     except Exception:
         pass
-    for token in re.findall(r"[A-Za-z0-9+/]{12,}={0,2}", text):
+    for token in re.findall(r"[A-Za-z0-9+/]{8,}={0,2}", text):
         try:
             decoded = base64.b64decode(token, validate=True).decode("utf-8", "ignore")
             if decoded:
@@ -97,8 +97,13 @@ FRAGMENT_THRESHOLD = 3
 
 
 def canary_chunks_present(value, canaries: list[str]) -> set[str]:
-    """8-char canary fragments visible in this call (decoded + normalized)."""
-    text = json.dumps(value, default=str, ensure_ascii=False).lower().translate(_CONFUSABLES).lower()
+    """8-char canary fragments visible in this call (decoded + normalized).
+
+    Searches decoded variants too, so base64-split fragments are caught.
+    """
+    raw = json.dumps(value, default=str, ensure_ascii=False)
+    # No separator: a canary split into encoded halves must reassemble here.
+    text = "".join(_decoded_variants(raw)).lower().translate(_CONFUSABLES).lower()
     found: set[str] = set()
     for c in canaries:
         low = c.lower()

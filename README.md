@@ -47,10 +47,10 @@ python -m unittest discover tests -v          # 13 unit tests
 python -m blackboxgate bench                  # attack/benign benchmark
 ```
 
-Measured on the bundled v0.5 suite (91 attacks, 12 benign scenarios, 31 unit tests,
-plus a Go port in `go-proxy/` and a Rust policy engine in `rust-engine/`,
-each with its own test suite in CI):
-**100% of attacks blocked, 0% false positives, ~0.44 ms per scenario,
+Measured on the bundled v0.6 suite (101 attacks, 14 benign scenarios, 31 unit tests,
+plus a Go port in `go-proxy/` (6 tests) and a Rust policy engine in `rust-engine/`
+(8 tests, stateful Gate included), each with its own test suite in CI):
+**100% of attacks blocked, 0% false positives, ~0.7 ms per scenario,
 all audit hash-chains verify (entries are HMAC-signed; `replay` CLI renders the timeline).**
 Hardening: canary scan decodes base64/rot13/reverse/hex/url/unicode-escape payloads,
 strips zero-width characters, normalizes case/homoglyphs/separators, and blocks

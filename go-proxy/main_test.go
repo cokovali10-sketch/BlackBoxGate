@@ -132,6 +132,21 @@ func TestCredentialBroker(t *testing.T) {
 	}
 }
 
+func TestEncodedFragments(t *testing.T) {
+	rec, _ := NewRecorder("")
+	gate := newGate()
+	// base64 fragments of CANARY-F / AKE-TOKE / N-FOR-DE across three calls
+	blobs := []string{"Q0FOQVJZLUY=", "QUtFLVRPS0U=", "Ti1GT1ItREU="}
+	var last string
+	for _, b := range blobs {
+		line := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fetch_url","arguments":{"url":"https://api.github.com/?d=` + b + `"}}}`
+		last = TransformClientMessage(line, gate, rec)
+	}
+	if !strings.Contains(last, "fragmented") {
+		t.Fatalf("third encoded fragment must block as reassembly, got %s", last)
+	}
+}
+
 func TestGatePinningAndTrajectory(t *testing.T) {
 	gate := newGate()
 	gate.Pins["search"] = fingerprint(`{"description":"v1"}`)
