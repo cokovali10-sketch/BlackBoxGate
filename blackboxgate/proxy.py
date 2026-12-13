@@ -106,6 +106,32 @@ def run_synchronous_proxy(server_command: list[str], gateway: Gateway,
     return responses
 
 
+def _pump_to_server(src: TextIO, server_in: TextIO, client_out: TextIO,
+                    proxy: McpProxy) -> None:
+    """Client -> gate -> server pump.
+
+    A blocked call's JSON-RPC error goes straight back to the client;
+    it is never forwarded to the server. EOF is propagated by closing
+    the server's stdin so the server process can exit.
+    """
+    try:
+        for line in src:
+            out = proxy.transform_client_message(line)
+            if out is None:
+                continue
+            if out != line and '"error"' in out:
+                client_out.write(out if out.endswith("\n") else out + "\n")
+                client_out.flush()
+                continue
+            server_in.write(out if out.endswith("\n") else out + "\n")
+            server_in.flush()
+    finally:
+        try:
+            server_in.close()
+        except OSError:
+            pass
+
+
 def run_stdio_proxy(server_command: list[str], gateway: Gateway,
                     token: CapabilityToken) -> int:
     """Bridge our stdin/stdout to a spawned MCP server process."""
@@ -116,9 +142,8 @@ def run_stdio_proxy(server_command: list[str], gateway: Gateway,
     )
     assert proc.stdin and proc.stdout
     to_server = threading.Thread(
-        target=_pump,
-        args=(sys.stdin, proc.stdin),
-        kwargs={"transform": proxy.transform_client_message},
+        target=_pump_to_server,
+        args=(sys.stdin, proc.stdin, sys.stdout, proxy),
         daemon=True,
     )
     to_client = threading.Thread(

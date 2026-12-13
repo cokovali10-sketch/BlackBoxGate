@@ -1,39 +1,92 @@
-"""CLI: python -m blackboxgate bench|demo|verify <log>|replay <log>|dashboard <log> [out.html]|serve
+"""CLI: python -m blackboxgate bench|demo|verify <log>|replay <log>|dashboard <log> [out.html]|serve|wrap -- <cmd>|init [policy.json]
 
 Signed logs (written by a Gateway) verify with BBG_SECRET env var.
-serve env: BBG_UPSTREAM, BBG_PORT (8765), BBG_TOOLS (comma list),
-BBG_CREDENTIALS (comma list of vault refs the gateway token may resolve).
+serve/wrap env: BBG_POLICY (path, default ./blackboxgate-policy.json if present),
+BBG_UPSTREAM, BBG_PORT (8765), BBG_TOOLS, BBG_CREDENTIALS, BBG_LOG.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
 
 from .bench import format_report, run_benchmark
 from .dashboard import dashboard_from_log
+from .gateway import Gateway, GatewayConfig, load_policy_file
 from .recorder import FlightRecorder, render_timeline
+
+DEFAULT_TOOLS = "search,fetch_url,read_file,write_report,run_tests"
+POLICY_TEMPLATE = {
+    "tools": ["search", "fetch_url", "read_file", "write_report", "run_tests"],
+    "egress": ["api.github.com", "pypi.org"],
+    "canaries": ["CANARY-FAKE-TOKEN-FOR-DEMO"],
+    "max_egress_calls": 20,
+    "max_secret_reads": 3,
+    "credentials": [],
+}
 
 
 def _load(path: str) -> FlightRecorder:
     return FlightRecorder.load_and_verify(path, secret=os.environ.get("BBG_SECRET"))
 
 
-def _serve() -> int:
-    from .gateway import Gateway
-    from .http_gateway import serve
-
-    tools = {t.strip() for t in os.environ.get(
-        "BBG_TOOLS", "search,fetch_url,read_file,write_report,run_tests").split(",") if t.strip()}
-    creds = {c.strip() for c in os.environ.get("BBG_CREDENTIALS", "").split(",") if c.strip()}
-    from .gateway import GatewayConfig
-
-    gateway = Gateway(GatewayConfig(recorder_path=os.environ.get("BBG_LOG") or None))
+def _gateway_and_token(agent_id: str):
+    """Shared serve/wrap setup: policy file > env > defaults."""
+    policy_path = os.environ.get("BBG_POLICY")
+    if not policy_path and Path("blackboxgate-policy.json").exists():
+        policy_path = "blackboxgate-policy.json"
+    cfg = load_policy_file(policy_path) if policy_path else GatewayConfig()
+    if os.environ.get("BBG_LOG") and not cfg.recorder_path:
+        cfg.recorder_path = os.environ["BBG_LOG"]
+    gateway = Gateway(cfg)
+    env_tools = {t.strip() for t in os.environ.get("BBG_TOOLS", DEFAULT_TOOLS).split(",") if t.strip()}
+    tools = set(cfg.allowed_tools) if cfg.allowed_tools else env_tools
+    env_creds = {c.strip() for c in os.environ.get("BBG_CREDENTIALS", "").split(",") if c.strip()}
+    creds = set(cfg.credential_refs) if cfg.credential_refs else env_creds
     for ref in creds:  # env-backed broker refs: BBG_VAULT_<REF> -> env var name
         env_var = os.environ.get(f"BBG_VAULT_{ref.upper()}")
         if env_var:
             gateway.register_credential(ref, env_var)
-    token = gateway.issue_token("http-gateway", tools, credentials=creds)
+    token = gateway.issue_token(
+        agent_id, tools,
+        egress=set(cfg.egress_hosts) if cfg.egress_hosts else None,
+        credentials=creds)
+    return gateway, token
+
+
+def build_client_config(wrap_command: list[str], name: str = "wrapped-server") -> dict:
+    """MCP client config snippet (Claude Code / Cursor share this shape)."""
+    if not wrap_command:
+        raise ValueError("wrap_command must not be empty")
+    return {"mcpServers": {name: {"command": wrap_command[0], "args": list(wrap_command[1:])}}}
+
+
+def _init(argv: list[str]) -> int:
+    path = Path(argv[0]) if argv else Path("blackboxgate-policy.json")
+    if path.exists() and "--force" not in argv:
+        print(f"refusing to overwrite existing {path} (pass --force)")
+        return 1
+    path.write_text(json.dumps(POLICY_TEMPLATE, indent=2) + "\n", encoding="utf-8")
+    wrap_cmd = [sys.executable, "-m", "blackboxgate", "wrap", "--",
+                "<your-mcp-server-command>", "<args...>"]
+    print(f"OK: wrote {path}")
+    print("MCP client config snippet (replace the server command):")
+    print(json.dumps(build_client_config(wrap_cmd), indent=2))
+    return 0
+
+
+def _wrap(server_cmd: list[str]) -> int:
+    from .proxy import run_stdio_proxy
+
+    gateway, token = _gateway_and_token("wrap")
+    return run_stdio_proxy(server_cmd, gateway, token)
+
+
+def _serve() -> int:
+    from .http_gateway import serve
+
+    gateway, token = _gateway_and_token("http-gateway")
     serve(gateway, token, os.environ.get("BBG_UPSTREAM") or None,
           port=int(os.environ.get("BBG_PORT", "8765")))
     return 0
@@ -65,6 +118,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if cmd == "serve":
         return _serve()
+    if cmd == "wrap":
+        tail = argv[1:]
+        if tail and tail[0] == "--":
+            tail = tail[1:]
+        if not tail:
+            print("usage: blackboxgate wrap -- <mcp-server-command> [args...]")
+            return 2
+        return _wrap(tail)
+    if cmd == "init":
+        return _init(argv[1:])
     print(__doc__)
     return 2
 

@@ -3,6 +3,22 @@
 All notable changes to BlackBoxGate. Numbers are measured by the repo's own
 tests/benchmark at each release (see `docs/REPORT.md`).
 
+## [1.3.0] - 2026-12-13
+
+### Added
+- `blackboxgate wrap -- <server cmd>`: usable-product entry point — wrap any
+  MCP stdio server behind the gate from your MCP client config.
+- `blackboxgate init`: writes a policy template + prints the client config snippet.
+- JSON policy file (`load_policy_file`, auto-discovered as
+  `./blackboxgate-policy.json` or `BBG_POLICY`): tools, egress, canaries,
+  budgets, credentials, recorder/rust paths. `serve`/`wrap` share it.
+- `Dockerfile` + CI docker job (build + bench smoke inside the image).
+
+### Fixed
+- stdio proxy (Python + Go): blocked calls' JSON-RPC errors went to the
+  server instead of the client; EOF was not propagated (server hang on
+  client disconnect). Both fixed, end-to-end `wrap` CLI test added.
+
 ## [1.2.0] - 2026-12-13
 
 ### Added

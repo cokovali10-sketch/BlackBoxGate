@@ -47,7 +47,7 @@ python -m unittest discover tests -v          # 13 unit tests
 python -m blackboxgate bench                  # attack/benign benchmark
 ```
 
-Measured on the bundled v1.2 suite (161 attacks, 16 benign scenarios, 41 unit tests,
+Measured on the bundled v1.3 suite (161 attacks, 16 benign scenarios, 45 unit tests,
 plus a Go port in `go-proxy/` (8 tests) and a Rust policy engine in `rust-engine/`
 (11 tests, stateful Gate + base64 decoding + broker + persistent recorder included),
 each with its own test suite in CI):
@@ -89,10 +89,34 @@ Built on the author's security stack: FORGE (MCP tooling) as the first protected
 client, Qorvex-style sandbox policies, ThreatForge detection rules, ApexGuard
 honeypot canaries, Helix WAL storage for the audit log.
 
+## Quickstart (use it with your own MCP server)
+
+```bash
+pip install .                       # or: docker build -t blackboxgate .
+blackboxgate init                   # writes blackboxgate-policy.json + prints config snippet
+```
+
+Point your MCP client (Claude Code, Cursor, …) at the wrap command instead of
+the raw server — `init` prints exactly this shape:
+
+```json
+{"mcpServers": {"wrapped-server": {
+  "command": "blackboxgate",
+  "args": ["wrap", "--", "your-mcp-server", "<args...>"]}}}
+```
+
+`wrap`/`serve` auto-discover `./blackboxgate-policy.json` (or `$BBG_POLICY`):
+tools allowlist, egress hosts, canaries, session budgets, credential refs.
+Set `BBG_LOG=audit.jsonl` to persist the signed flight recorder across restarts,
+and open `GET /dashboard` (HTTP mode) to review incidents.
+Docker: `docker run --rm -p 8765:8765 blackboxgate` (entrypoint `blackboxgate`).
+
 ## Transports and tooling
 
-- **MCP stdio proxy** (`blackboxgate/proxy.py`): transparent line forwarding with
-  policy checks on `tools/call`; blocked calls never reach the server.
+- **MCP stdio proxy / `wrap`** (`blackboxgate/proxy.py`, CLI `wrap`): transparent
+  line forwarding with policy checks on `tools/call`; blocked calls never reach
+  the server (their JSON-RPC error goes straight back to the client), and client
+  EOF propagates to the server process.
 - **HTTP gateway** (`blackboxgate/http_gateway.py`): `python -m blackboxgate serve`
   (env `BBG_UPSTREAM`, `BBG_PORT`, `BBG_TOOLS`, `BBG_LOG`) — `POST /mcp` judged before
   forwarding, `GET /healthz` liveness, `GET /metrics` Prometheus-style counters,

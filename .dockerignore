@@ -1,0 +1,6 @@
+.git
+**/target
+**/__pycache__
+*.pyc
+blackboxgate-audit.jsonl
+dashboard.html

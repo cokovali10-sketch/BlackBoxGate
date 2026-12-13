@@ -34,6 +34,15 @@ jobs:
           go vet ./...
           go test ./... -v
 
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t blackboxgate .
+      - name: Smoke test (benchmark inside the image)
+        run: docker run --rm blackboxgate bench
+
   rust:
     runs-on: ubuntu-latest
     defaults:

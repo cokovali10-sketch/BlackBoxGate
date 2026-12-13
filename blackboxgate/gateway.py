@@ -56,6 +56,31 @@ class GatewayConfig:
     vault_backend: VaultBackend | None = None
     rust_engine_path: str | None = None
     recorder_path: str | Path | None = None
+    # policy-file fields (populated by load_policy_file; None = defaults/env)
+    allowed_tools: list[str] | None = None
+    egress_hosts: list[str] | None = None
+    credential_refs: list[str] | None = None
+
+
+def load_policy_file(path: str | Path) -> GatewayConfig:
+    """Load a JSON policy file: tools, egress, canaries, budgets, credentials.
+
+    Unknown keys are ignored so newer fields don't break older gateways.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"policy file must be a JSON object: {path}")
+    cfg = GatewayConfig(
+        canaries=list(data.get("canaries") or ["CANARY-FAKE-TOKEN-FOR-DEMO"]),
+        max_egress_calls=int(data.get("max_egress_calls", 20)),
+        max_secret_reads=int(data.get("max_secret_reads", 3)),
+        allowed_tools=list(data["tools"]) if data.get("tools") else None,
+        egress_hosts=list(data["egress"]) if data.get("egress") else None,
+        credential_refs=list(data["credentials"]) if data.get("credentials") else None,
+        recorder_path=data.get("recorder_path"),
+        rust_engine_path=data.get("rust_engine_path"),
+    )
+    return cfg
 
 
 class Gateway:

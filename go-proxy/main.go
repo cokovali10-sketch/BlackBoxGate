@@ -478,9 +478,25 @@ func runProxy(serverCmd []string) int {
 		return 2
 	}
 	go pump(bufio.NewScanner(stdout), bufio.NewWriter(os.Stdout), func(s string) string { return s })
-	pump(bufio.NewScanner(os.Stdin),
-		bufio.NewWriter(stdin),
-		func(s string) string { return TransformClientMessage(s, gate, rec) })
+	// Client -> gate -> server: a blocked call's JSON-RPC error goes straight
+	// back to the client (changed line), never to the server. EOF closes the
+	// server's stdin so the server process can exit.
+	{
+		scanner := bufio.NewScanner(os.Stdin)
+		serverOut := bufio.NewWriter(stdin)
+		clientOut := bufio.NewWriter(os.Stdout)
+		for scanner.Scan() {
+			line := scanner.Text()
+			out := TransformClientMessage(line, gate, rec)
+			if out != line {
+				_, _ = clientOut.WriteString(out + "\n")
+				_ = clientOut.Flush()
+				continue
+			}
+			_, _ = serverOut.WriteString(out + "\n")
+			_ = serverOut.Flush()
+		}
+	}
 	_ = stdin.Close()
 	if err := cmd.Wait(); err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
