@@ -4,10 +4,50 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
+
+func TestRecorderPersistsAcrossRestarts(t *testing.T) {
+	path := t.TempDir() + "/audit.jsonl"
+	rec, err := NewRecorder(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rec.Close() }()
+	rec.Record(map[string]any{"event": "allowed", "tool": "search"})
+
+	rec2, err := NewRecorder(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rec2.Close() }()
+	if len(rec2.Snapshot()) != 1 || !rec2.Verify() {
+		t.Fatalf("chain must resume after restart, entries=%d", len(rec2.Snapshot()))
+	}
+	rec2.Record(map[string]any{"event": "BLOCKED", "tool": "fetch_url", "rule": "BBG-001"})
+	if !rec2.Verify() {
+		t.Fatal("continued chain must verify")
+	}
+
+	// tampered history must refuse to load
+	if err := rec2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	tampered := strings.Replace(string(data), "search", "searcX", 1)
+	if err := os.WriteFile(path, []byte(tampered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewRecorder(path); err == nil {
+		t.Fatal("tampered log must be rejected on startup")
+	}
+}
 
 func TestRecorderTamperDetected(t *testing.T) {
 	rec, _ := NewRecorder("")

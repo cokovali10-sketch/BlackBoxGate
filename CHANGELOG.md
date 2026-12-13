@@ -3,6 +3,15 @@
 All notable changes to BlackBoxGate. Numbers are measured by the repo's own
 tests/benchmark at each release (see `docs/REPORT.md`).
 
+## [1.2.0] - 2026-12-13
+
+### Added
+- Go recorder resumes an existing JSONL log on startup: chain verified,
+  prev-hash continued across restarts, tampered history refused (`Close()`
+  added for clean shutdown on Windows).
+- Rust `Recorder`: hash-chained flight recorder with JSONL persistence
+  (sha2), mirroring the Python/Go recorders; tamper detection on load.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added

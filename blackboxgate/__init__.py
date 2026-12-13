@@ -5,4 +5,4 @@ from .recorder import FlightRecorder, PersistentRecorder
 
 __all__ = ["Gateway", "FileVault", "CapabilityToken", "Decision",
            "FlightRecorder", "PersistentRecorder"]
-__version__ = "1.1.0"
+__version__ = "1.2.0"

@@ -50,6 +50,32 @@ type Recorder struct {
 func NewRecorder(path string) (*Recorder, error) {
 	r := &Recorder{prev: "GENESIS"}
 	if path != "" {
+		// Resume an existing log: load + verify its chain before appending,
+		// so a restarted process continues prev-hash instead of forking it.
+		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+			prev := "GENESIS"
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				if strings.TrimSpace(line) == "" {
+					continue
+				}
+				var entry map[string]any
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					return nil, fmt.Errorf("audit log parse: %w", err)
+				}
+				body := map[string]any{}
+				for k, v := range entry {
+					if k != "hash" {
+						body[k] = v
+					}
+				}
+				if body["prev"] != prev || entryHash(prev, body) != entry["hash"] {
+					return nil, fmt.Errorf("audit log integrity check failed: %s", path)
+				}
+				prev = entry["hash"].(string)
+				r.entries = append(r.entries, entry)
+			}
+			r.prev = prev
+		}
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 		if err != nil {
 			return nil, err
@@ -57,6 +83,18 @@ func NewRecorder(path string) (*Recorder, error) {
 		r.file = f
 	}
 	return r, nil
+}
+
+// Close flushes and closes the underlying log file (idempotent).
+func (r *Recorder) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.file == nil {
+		return nil
+	}
+	err := r.file.Close()
+	r.file = nil
+	return err
 }
 
 func entryHash(prev string, body map[string]any) string {

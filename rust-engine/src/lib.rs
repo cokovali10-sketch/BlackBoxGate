@@ -169,6 +169,102 @@ fn fingerprint(text: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// Hash-chained flight recorder with optional JSONL persistence (mirrors the
+/// Python `PersistentRecorder`): an existing log is verified on load and the
+/// chain continues across restarts; tampered history is rejected.
+pub struct Recorder {
+    entries: Vec<serde_json::Value>,
+    prev: String,
+    path: Option<std::path::PathBuf>,
+}
+
+fn hash_entry(prev: &str, body: &serde_json::Value) -> String {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(prev.as_bytes());
+    hasher.update(body.to_string().as_bytes());
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()[..16].to_string()
+}
+
+impl Recorder {
+    pub fn new(path: Option<std::path::PathBuf>) -> Result<Self, String> {
+        let mut rec = Self { entries: Vec::new(), prev: "GENESIS".to_string(), path: path.clone() };
+        if let Some(p) = &path {
+            if let Ok(content) = std::fs::read_to_string(p) {
+                if !content.trim().is_empty() {
+                    rec.load(&content)?;
+                }
+            }
+        }
+        Ok(rec)
+    }
+
+    fn load(&mut self, content: &str) -> Result<(), String> {
+        let mut prev = "GENESIS".to_string();
+        for line in content.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let entry: serde_json::Value =
+                serde_json::from_str(line).map_err(|e| format!("audit log parse: {e}"))?;
+            let hash = entry.get("hash").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let mut body = entry.as_object().cloned().unwrap_or_default();
+            body.remove("hash");
+            let body_value = serde_json::Value::Object(body);
+            let body_prev = body_value.get("prev").and_then(|v| v.as_str()).unwrap_or("");
+            if body_prev != prev || hash_entry(&prev, &body_value) != hash {
+                return Err("audit log integrity check failed".to_string());
+            }
+            prev = hash;
+            self.entries.push(entry);
+        }
+        self.prev = prev;
+        Ok(())
+    }
+
+    pub fn record(&mut self, event: serde_json::Value) -> serde_json::Value {
+        let mut obj = event.as_object().cloned().unwrap_or_default();
+        obj.remove("hash");
+        obj.insert("prev".to_string(), serde_json::Value::String(self.prev.clone()));
+        let body = serde_json::Value::Object(obj.clone());
+        let hash = hash_entry(&self.prev, &body);
+        obj.insert("hash".to_string(), serde_json::Value::String(hash.clone()));
+        let entry = serde_json::Value::Object(obj);
+        self.prev = hash;
+        self.entries.push(entry.clone());
+        if let Some(p) = &self.path {
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+                use std::io::Write as _;
+                let _ = writeln!(f, "{entry}");
+            }
+        }
+        entry
+    }
+
+    pub fn verify(&self) -> bool {
+        let mut prev = "GENESIS".to_string();
+        for entry in &self.entries {
+            let hash = entry.get("hash").and_then(|v| v.as_str()).unwrap_or("");
+            let mut body = entry.as_object().cloned().unwrap_or_default();
+            body.remove("hash");
+            let body_value = serde_json::Value::Object(body);
+            let body_prev = body_value.get("prev").and_then(|v| v.as_str()).unwrap_or("");
+            if body_prev != prev || hash_entry(&prev, &body_value) != hash {
+                return false;
+            }
+            prev = hash.to_string();
+        }
+        true
+    }
+
+    pub fn entries(&self) -> &[serde_json::Value] {
+        &self.entries
+    }
+}
+
 /// Stateful gate: pinning registry + trajectory memory + session budgets.
 pub struct Gate {
     cfg: EngineConfig,
@@ -353,6 +449,29 @@ mod tests {
         let d = evaluate(&req);
         assert!(!d.allowed);
         assert_eq!(d.rule_id, "BBG-006");
+    }
+
+    #[test]
+    fn recorder_persists_across_restarts_and_detects_tamper() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("bbg-recorder-{nanos}.jsonl"));
+        let _ = std::fs::remove_file(&path);
+
+        let mut r1 = Recorder::new(Some(path.clone())).unwrap();
+        r1.record(json!({"event": "allowed", "tool": "search"}));
+
+        let mut r2 = Recorder::new(Some(path.clone())).unwrap();
+        assert_eq!(r2.entries().len(), 1);
+        assert!(r2.verify());
+        r2.record(json!({"event": "BLOCKED", "tool": "fetch_url", "rule": "BBG-001"}));
+        assert!(r2.verify());
+        drop(r2);
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, content.replace("search", "searcX")).unwrap();
+        assert!(Recorder::new(Some(path.clone())).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
