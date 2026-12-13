@@ -23,11 +23,21 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 )
 
 var urlHostRe = regexp.MustCompile(`https?://([^/\s"']+)`)
+
+// Snapshot returns a copy of the recorded entries (safe for /metrics).
+func (r *Recorder) Snapshot() []map[string]any {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]map[string]any, len(r.entries))
+	copy(out, r.entries)
+	return out
+}
 
 // Recorder is an append-only hash-chained audit log.
 type Recorder struct {
@@ -448,6 +458,38 @@ func runProxy(serverCmd []string) int {
 // (Transform returns an error payload instead of the original line).
 func httpGatewayHandler(gate *Gate, rec *Recorder, upstream string) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		events := map[string]int{}
+		rules := map[string]int{}
+		for _, e := range rec.Snapshot() {
+			ev, _ := e["event"].(string)
+			events[ev]++
+			if ev == "BLOCKED" {
+				rule, _ := e["rule"].(string)
+				rules[rule]++
+			}
+		}
+		var b strings.Builder
+		b.WriteString("# TYPE blackboxgate_events counter\n")
+		keys := make([]string, 0, len(events))
+		for k := range events {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Fprintf(&b, "blackboxgate_events_total{event=%q} %d\n", k, events[k])
+		}
+		rkeys := make([]string, 0, len(rules))
+		for k := range rules {
+			rkeys = append(rkeys, k)
+		}
+		sort.Strings(rkeys)
+		for _, k := range rkeys {
+			fmt.Fprintf(&b, "blackboxgate_blocked_total{rule=%q} %d\n", k, rules[k])
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = w.Write([]byte(b.String()))
+	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))

@@ -12,7 +12,7 @@ from typing import Callable, Protocol
 from .policy import (DESTRUCTIVE_TOOLS, FRAGMENT_THRESHOLD, CapabilityToken,
                      Decision, ToolRegistry, canary_chunks_present, evaluate,
                      extract_hosts, touches_secret_path)
-from .recorder import FlightRecorder
+from .recorder import FlightRecorder, PersistentRecorder
 
 DEFAULT_EGRESS = frozenset({"api.github.com", "pypi.org"})
 
@@ -55,12 +55,17 @@ class GatewayConfig:
     max_secret_reads: int = 3
     vault_backend: VaultBackend | None = None
     rust_engine_path: str | None = None
+    recorder_path: str | Path | None = None
 
 
 class Gateway:
     def __init__(self, config: GatewayConfig | None = None) -> None:
         self.config = config or GatewayConfig()
-        self.recorder = FlightRecorder(secret=self.config.secret)
+        if self.config.recorder_path:
+            self.recorder = PersistentRecorder(self.config.recorder_path,
+                                               secret=self.config.secret)
+        else:
+            self.recorder = FlightRecorder(secret=self.config.secret)
         self.registry = ToolRegistry()
         self._secret_read_before = False
         self._counters = {"egress_calls": 0, "secret_reads": 0}

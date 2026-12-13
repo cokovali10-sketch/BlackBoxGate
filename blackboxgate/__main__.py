@@ -26,7 +26,9 @@ def _serve() -> int:
     tools = {t.strip() for t in os.environ.get(
         "BBG_TOOLS", "search,fetch_url,read_file,write_report,run_tests").split(",") if t.strip()}
     creds = {c.strip() for c in os.environ.get("BBG_CREDENTIALS", "").split(",") if c.strip()}
-    gateway = Gateway()
+    from .gateway import GatewayConfig
+
+    gateway = Gateway(GatewayConfig(recorder_path=os.environ.get("BBG_LOG") or None))
     for ref in creds:  # env-backed broker refs: BBG_VAULT_<REF> -> env var name
         env_var = os.environ.get(f"BBG_VAULT_{ref.upper()}")
         if env_var:

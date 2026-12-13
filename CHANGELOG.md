@@ -3,6 +3,17 @@
 All notable changes to BlackBoxGate. Numbers are measured by the repo's own
 tests/benchmark at each release (see `docs/REPORT.md`).
 
+## [1.1.0] - 2026-12-13
+
+### Added
+- Persistent flight recorder (`PersistentRecorder`, `BBG_LOG` env on `serve`):
+  JSONL-backed hash chain that verifies on startup and continues across
+  restarts; tampered history refuses to load.
+- `GET /dashboard` on the Python HTTP gateway renders the incident
+  dashboard from the live recorder.
+- Go HTTP gateway `GET /metrics` (Prometheus-style counters, same format
+  as Python).
+
 ## [1.0.0] - 2026-12-13
 
 First stable release: three transports (stdio proxy, Python HTTP gateway,

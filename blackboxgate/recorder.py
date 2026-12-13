@@ -77,6 +77,30 @@ class FlightRecorder:
         return rec
 
 
+class PersistentRecorder(FlightRecorder):
+    """Flight recorder persisted as JSONL; survives process restarts.
+
+    On startup an existing log is loaded and its hash-chain (and HMAC
+    signatures, if a secret is configured) verified — a tampered history
+    refuses to load instead of silently extending a broken chain.
+    """
+
+    def __init__(self, path: str | Path, secret: str | None = None) -> None:
+        super().__init__(secret=secret)
+        self.path = Path(path)
+        if self.path.exists() and self.path.stat().st_size:
+            loaded = FlightRecorder.load_and_verify(self.path, secret=secret)
+            self.entries = loaded.entries
+            self._prev = loaded._prev
+
+    def record(self, event: dict) -> dict:
+        entry = super().record(event)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\n")
+        return entry
+
+
 def render_timeline(entries: list[dict]) -> str:
     """Human-readable incident replay: one line per recorded event."""
     lines = []

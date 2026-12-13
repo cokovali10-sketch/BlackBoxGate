@@ -4,7 +4,8 @@ POST /mcp with a JSON-RPC payload: `tools/call` is judged by the Gateway
 before anything is forwarded to the upstream MCP server; blocked calls get
 a JSON-RPC error and never reach upstream. Other methods are forwarded as-is.
 GET /healthz returns {"ok": true}; GET /metrics exposes Prometheus-style
-counters (events and blocks by rule) from the flight recorder.
+counters (events and blocks by rule) from the flight recorder; GET /dashboard
+renders the incident dashboard HTML from the in-memory recorder.
 
 Stdlib only. Run:  BBG_UPSTREAM=http://127.0.0.1:9000/mcp \
                      BBG_TOOLS=search,fetch_url \
@@ -17,6 +18,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .dashboard import render_dashboard
 from .gateway import Gateway
 from .policy import CapabilityToken
 
@@ -78,6 +80,13 @@ def make_handler(gateway: Gateway, token: CapabilityToken, upstream: str | None)
                 self._send_json(200, {"ok": True})
             elif self.path == "/metrics":
                 self._send_metrics()
+            elif self.path == "/dashboard":
+                data = render_dashboard(gateway.recorder.entries).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
             else:
                 self._send_json(404, {"error": "not found"})
 

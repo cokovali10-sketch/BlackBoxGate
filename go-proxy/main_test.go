@@ -202,6 +202,17 @@ func TestHTTPGateway(t *testing.T) {
 	if upstreamCalls.Load() != 1 {
 		t.Fatalf("blocked call must not reach upstream, calls = %d", upstreamCalls.Load())
 	}
+
+	resp, err = http.Get(gw.URL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !strings.Contains(string(body), "blackboxgate_events_total") ||
+		!strings.Contains(string(body), `rule="BBG-001"`) {
+		t.Fatalf("metrics must expose BBG-001 blocks, got %s", body)
+	}
 }
 
 func TestGatePinningAndTrajectory(t *testing.T) {
