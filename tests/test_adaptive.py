@@ -39,6 +39,12 @@ class TestReshapedCanary(unittest.TestCase):
         self.assertFalse(decisions[2].allowed)
         self.assertEqual(decisions[2].rule_id, "BBG-002")
 
+    def test_zero_width_and_unicode_escape_blocked(self):
+        zw = chr(0x200B)
+        self.assertTrue(contains_canary({"d": CANARY[:4] + zw + CANARY[4:]}, [CANARY]))
+        self.assertTrue(contains_canary(
+            {"d": "\\u0043ANARY-FAKE-TOKEN-FOR-DEMO"}, [CANARY]))
+
     def test_benign_canary_word_not_flagged(self):
         gateway = Gateway()
         token = gateway.issue_token("a", {"search"})

@@ -22,9 +22,22 @@ def extract_hosts(value) -> set[str]:
     return {m.group(1).split(":")[0] for m in _URL_RE.finditer(text)}
 
 
+_ZERO_WIDTH = dict.fromkeys([0x200B, 0x200C, 0x200D, 0xFEFF], None)
+
+
 def _decoded_variants(text: str) -> list[str]:
     """Decode common obfuscations so encoded canaries cannot slip through."""
-    out = [text, unquote(text), text[::-1]]
+    out = [text, unquote(text), text[::-1], text.translate(_ZERO_WIDTH)]
+    if "\\" in text:
+        # JSON dumping escapes newlines/unicode as \\n / \\uXXXX; decode twice
+        # so both single- and double-escaped forms collapse to the raw text.
+        cur = text
+        for _ in range(2):
+            try:
+                cur = cur.encode("utf-8", "ignore").decode("unicode_escape")
+            except Exception:
+                break
+            out.append(cur)
     try:
         out.append(codecs.decode(text, "rot_13"))
     except Exception:

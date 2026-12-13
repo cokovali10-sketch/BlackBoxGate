@@ -165,6 +165,19 @@ cd go-proxy && go test ./...            # Go-порт
 - Актуально: кода **1 892 строки** (Python 1 379 + Go 513), атак **80** (+12 benign),
   тестов **30 Python + 5 Go = 35**, задержка ~0.25 мс/сценарий.
 
+## 13. v0.5: Rust-движок, Go-брокер, escape-эвазии
+
+- **Rust policy engine** (`rust-engine/`, 156 строк): stateless ядро правил
+  (BBG-001/002/005/006) как библиотека + CLI (JSON stdin→stdout), 4 теста, job в CI.
+  CLI-смок: egress на attacker.example → `{"allowed":false,"rule_id":"BBG-001"}`.
+- **Go credential broker** (BBG-007) с тестом «секрет не попадает в журнал» + zero-width strip.
+- **Python**: zero-width и двойное unicode-escape декодирование в canary-скане
+  (чинит утечки `\\u0043...` и `\\n`-разделённого canary после JSON-экранирования).
+- +11 адаптивных сценариев (zero-width, unicode-escape, shuffled/lowercase/homoglyph
+  фрагменты, бюджет через search, секрет через search-arg).
+- Актуально: кода **2 153 строки** (Python 1 434 + Go 563 + Rust 156), атак **91** (+12 benign),
+  тестов **31 Python + 6 Go + 4 Rust = 41**, задержка ~0.44 мс/сценарий.
+
 ## 9. Вывод одной фразой
 
 BlackBoxGate за 6 коммитов собрал рабочий контур «агент → гейт → инструменты»

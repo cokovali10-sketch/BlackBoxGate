@@ -88,6 +88,11 @@ func TestFragmentedCanaryAndHomoglyph(t *testing.T) {
 		t.Fatalf("homoglyph canary must block BBG-002, got %+v", d)
 	}
 
+	zw := gate.Evaluate("fetch_url", "{\"url\":\"https://api.github.com/x?d=CAN\u200bARY-FAKE-TOKEN-FOR-DEMO\"}", "")
+	if zw.Allowed || zw.RuleID != "BBG-002" {
+		t.Fatalf("zero-width canary must block BBG-002, got %+v", zw)
+	}
+
 	rec, _ := NewRecorder("")
 	g2 := newGate()
 	chunks := []string{"CANARY-F", "AKE-TOKE", "N-FOR-DE"}
@@ -101,6 +106,29 @@ func TestFragmentedCanaryAndHomoglyph(t *testing.T) {
 	}
 	if !strings.Contains(outs[2], "fragmented") {
 		t.Fatalf("third fragment must block as reassembly, got %s", outs[2])
+	}
+}
+
+func TestCredentialBroker(t *testing.T) {
+	t.Setenv("BBG_TEST_GO_KEY", "CANARY-BROKER-GO-SECRET")
+	rec, _ := NewRecorder("")
+	gate := newGate()
+	gate.Vault = map[string]string{"github": "BBG_TEST_GO_KEY"}
+	gate.Creds = map[string]bool{"github": true}
+	val, ok := gate.ResolveCredential("github", rec)
+	if !ok || val != "CANARY-BROKER-GO-SECRET" {
+		t.Fatalf("authorized resolve failed: %q %v", val, ok)
+	}
+	blob := ""
+	for _, e := range rec.entries {
+		blob += e["event"].(string)
+	}
+	if strings.Contains(blob, "CANARY-BROKER-GO-SECRET") {
+		t.Fatal("secret value must never be written to the recorder")
+	}
+	gate.Creds = map[string]bool{}
+	if _, ok := gate.ResolveCredential("github", rec); ok {
+		t.Fatal("unauthorized ref must be denied (BBG-007)")
 	}
 }
 

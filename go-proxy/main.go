@@ -138,6 +138,21 @@ type Gate struct {
 	EgressCalls int
 	SecretReads int
 	SeenChunks  map[string]bool
+	Vault       map[string]string // credential ref -> env var name (never the secret)
+	Creds       map[string]bool   // refs this session's token may resolve
+}
+
+// ResolveCredential mirrors the Python broker (BBG-007): the agent passes
+// vault://<ref>; the value goes to the calling server only and is never
+// written to the recorder (the log carries the ref, not the secret).
+func (g *Gate) ResolveCredential(ref string, rec *Recorder) (string, bool) {
+	envVar, known := g.Vault[ref]
+	if !known || !g.Creds[ref] {
+		rec.Record(map[string]any{"event": "BLOCKED", "rule": "BBG-007", "credential_ref": ref})
+		return "", false
+	}
+	rec.Record(map[string]any{"event": "credential_resolved", "credential_ref": ref})
+	return os.Getenv(envVar), true
 }
 
 // normalizeConfusables maps Cyrillic/Greek look-alikes (by codepoint) to Latin.
@@ -212,9 +227,20 @@ func canaryChunksPresent(argsJSON string, canaries []string) map[string]bool {
 var b64TokenRe = regexp.MustCompile(`[A-Za-z0-9+/]{12,}={0,2}`)
 var hexTokenRe = regexp.MustCompile(`[0-9a-fA-F]{16,}`)
 
+func stripZeroWidth(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\u200b', '\u200c', '\u200d', '\ufeff':
+			return -1
+		default:
+			return r
+		}
+	}, s)
+}
+
 // decodedVariants mirrors the Python encoded-canary scan (url/base64/hex/reverse/rot13).
 func decodedVariants(text string) []string {
-	out := []string{text}
+	out := []string{text, stripZeroWidth(text)}
 	if u, err := url.PathUnescape(text); err == nil {
 		out = append(out, u)
 	}
