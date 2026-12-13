@@ -98,7 +98,7 @@ fn normalize_confusables(text: &str) -> String {
 fn decoded_variants(text: &str) -> Vec<String> {
     let mut out = vec![text.to_string(), text.chars().rev().collect()];
     let mut token = String::new();
-    let mut flush = |tok: &mut String, out: &mut Vec<String>| {
+    let flush = |tok: &mut String, out: &mut Vec<String>| {
         // '=' may glue a short prefix ("d=<b64>"): try every '='-separated part.
         let mut parts: Vec<&str> = tok.split('=').collect();
         parts.push(tok.trim_end_matches('='));

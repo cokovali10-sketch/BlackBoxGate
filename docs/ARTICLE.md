@@ -64,12 +64,13 @@ call tells you *which* control fired.
 
 ## Numbers, honestly scoped
 
-On the bundled v0.7 suite — 133 attack scenarios (including base64/rot13/hex-encoded
-canary smuggling, unicode-escape and zero-width reshaping, case/homoglyph/separator
-evasion, canary fragments reassembled across calls — including base64-encoded
-fragments — and session-budget exhaustion) and 16 benign ones —
+On the bundled v0.8 suite — 161 attack scenarios (including base64/rot13/hex-encoded
+canary smuggling across query/body/path/nested channels, unicode-escape and
+zero-width reshaping, case/homoglyph/separator evasion, canary fragments
+reassembled across calls — including base64-encoded fragments — and
+session-budget exhaustion) and 16 benign ones —
 BlackBoxGate blocks 100% of attacks (residual ASR 0%), with 0% false
-positives and ~0.4 ms of added latency per scenario. That is a **smoke
+positives and ~0.5 ms of added latency per scenario. That is a **smoke
 benchmark**, not a proof of security: the scenarios are mine, the agent is
 simulated, and determined adaptive attacks are out of scope for v0.1.
 I would rather publish a small reproducible suite than a big unmeasurable
@@ -94,7 +95,7 @@ A Go port of the proxy core (`go-proxy/`) passes its own test suite in CI.
 ```bash
 python demo.py                    # leak vs. block, offline
 python -m unittest discover tests # 17 tests
-python -m blackboxgate bench      # 133 attacks / 16 benign
+python -m blackboxgate bench      # 161 attacks / 16 benign
 cd go-proxy && go test ./...
 ```
 

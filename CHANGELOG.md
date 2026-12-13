@@ -3,6 +3,15 @@
 All notable changes to BlackBoxGate. Numbers are measured by the repo's own
 tests/benchmark at each release (see `docs/REPORT.md`).
 
+## [0.8.0] - 2026-12-13
+
+### Added
+- Python gateway delegates stateless pre-checks to the Rust engine binary
+  (fail-closed on engine errors; BBG-006 still falls through to HITM approval).
+- Pluggable vault backends (`VaultBackend` protocol, `FileVault` JSON backend)
+  alongside the default env backend.
+- Attack suite: 161 scenarios (encoding × channel matrix wave) + 16 benign.
+
 ## [0.7.0] - 2026-12-13
 
 ### Added

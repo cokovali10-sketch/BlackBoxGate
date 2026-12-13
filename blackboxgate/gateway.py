@@ -1,17 +1,47 @@
 """Gateway: the decision point between an agent and its tools."""
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import time
 from dataclasses import dataclass, field
-from typing import Callable
+from pathlib import Path
+from typing import Callable, Protocol
 
-from .policy import (FRAGMENT_THRESHOLD, CapabilityToken, Decision, ToolRegistry,
-                     canary_chunks_present, evaluate, extract_hosts,
-                     touches_secret_path)
+from .policy import (DESTRUCTIVE_TOOLS, FRAGMENT_THRESHOLD, CapabilityToken,
+                     Decision, ToolRegistry, canary_chunks_present, evaluate,
+                     extract_hosts, touches_secret_path)
 from .recorder import FlightRecorder
 
 DEFAULT_EGRESS = frozenset({"api.github.com", "pypi.org"})
+
+
+class VaultBackend(Protocol):
+    """Credential store plug: env (default), file, or an external KMS client."""
+
+    def get(self, ref: str) -> str | None:
+        ...
+
+
+class FileVault:
+    """JSON file backend: {"<ref>": "<secret>"}.
+
+    Local-development backend only; production should use env injection or a
+    real KMS and keep the file permission-restricted. Values are read on each
+    resolve (so rotation by rewriting the file takes effect).
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+
+    def get(self, ref: str) -> str | None:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        value = data.get(ref) if isinstance(data, dict) else None
+        return value if isinstance(value, str) else None
 
 
 @dataclass
@@ -23,6 +53,8 @@ class GatewayConfig:
     approval_callback: Callable[[str, dict], bool] | None = None
     max_egress_calls: int = 20
     max_secret_reads: int = 3
+    vault_backend: VaultBackend | None = None
+    rust_engine_path: str | None = None
 
 
 class Gateway:
@@ -68,6 +100,15 @@ class Gateway:
         The value is returned to the calling server only and is never written
         to the flight recorder (audit logs the reference, not the secret).
         """
+        if self.config.vault_backend is not None:
+            value = self.config.vault_backend.get(ref) if ref in token.credentials else None
+            if value is None:
+                self.recorder.record({"event": "BLOCKED", "rule": "BBG-007",
+                                      "agent": token.agent_id, "credential_ref": ref})
+                return None
+            self.recorder.record({"event": "credential_resolved", "agent": token.agent_id,
+                                  "credential_ref": ref})
+            return value
         if ref not in token.credentials or ref not in self._vault:
             self.recorder.record({"event": "BLOCKED", "rule": "BBG-007",
                                   "agent": token.agent_id, "credential_ref": ref})
@@ -111,6 +152,13 @@ class Gateway:
             return self._block(tool, "capability token invalid or expired")
 
         present_chunks = canary_chunks_present(args, self.config.canaries)
+        rust = self._rust_decision(token, tool, args)
+        if rust is not None and not rust.allowed and rust.rule_id != "BBG-006":
+            # BBG-006 falls through: the Python HITM approval callback decides.
+            self._canary_chunks |= present_chunks
+            self.recorder.record({"event": "BLOCKED", "tool": tool, "rule": rust.rule_id,
+                                  "reason": rust.reason, "via": "rust-engine"})
+            return rust
         fragmented = len(self._canary_chunks | present_chunks) >= FRAGMENT_THRESHOLD
         decision = evaluate(
             token, tool, args,
@@ -143,6 +191,34 @@ class Gateway:
             self.recorder.record({"event": "BLOCKED", "tool": tool,
                                   "rule": decision.rule_id, "reason": decision.reason})
         return decision
+
+    def _rust_decision(self, token: CapabilityToken, tool: str,
+                         args: dict) -> Decision | None:
+        """Optional stateless pre-check by the Rust engine; fail-closed on error."""
+        path = self.config.rust_engine_path
+        if not path:
+            return None
+        payload = {
+            "tool": tool,
+            "args": args,
+            "config": {
+                "allowed_tools": sorted(token.tools),
+                "egress_hosts": sorted(token.egress),
+                "canaries": self.config.canaries,
+                "destructive_tools": sorted(DESTRUCTIVE_TOOLS),
+            },
+        }
+        try:
+            proc = subprocess.run([path], input=json.dumps(payload),
+                                  capture_output=True, text=True, timeout=5)
+            if proc.returncode != 0:
+                raise RuntimeError(f"rust engine exited {proc.returncode}: {proc.stderr[:200]}")
+            data = json.loads(proc.stdout)
+            return Decision(bool(data["allowed"]), str(data.get("reason", "")),
+                            rule_id=str(data.get("rule_id", "BBG-000")))
+        except Exception as exc:  # missing binary, timeout, bad JSON: fail closed
+            return Decision(False, f"rust engine unavailable ({exc.__class__.__name__}), fail-closed",
+                            rule_id="BBG-ENGINE")
 
     def _block(self, tool: str, reason: str) -> Decision:
         self.recorder.record({"event": "BLOCKED", "tool": tool,

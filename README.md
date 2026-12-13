@@ -47,7 +47,7 @@ python -m unittest discover tests -v          # 13 unit tests
 python -m blackboxgate bench                  # attack/benign benchmark
 ```
 
-Measured on the bundled v0.7 suite (133 attacks, 16 benign scenarios, 31 unit tests,
+Measured on the bundled v0.8 suite (161 attacks, 16 benign scenarios, 34 unit tests,
 plus a Go port in `go-proxy/` (6 tests) and a Rust policy engine in `rust-engine/`
 (10 tests, stateful Gate + base64 decoding + broker included),
 each with its own test suite in CI):
@@ -56,7 +56,9 @@ all audit hash-chains verify (entries are HMAC-signed; `replay` CLI renders the 
 Hardening: canary scan decodes base64/rot13/reverse/hex/url/unicode-escape payloads,
 strips zero-width characters, normalizes case/homoglyphs/separators, and blocks
 fragmented canary reassembly across calls; session budgets cap egress calls and
-secret reads (BBG-008); credential broker in both Python and Go (BBG-007). Policy decisions
+secret reads (BBG-008); credential broker in both Python and Go (BBG-007), with
+pluggable Python vault backends; the Python gateway can delegate stateless
+pre-checks to the Rust engine binary (fail-closed). Policy decisions
 carry rule IDs (`BBG-001` egress … `BBG-008` budgets — see `blackboxgate/policy.py:RULES`);
 an integration test drives a real subprocess MCP server through the proxy and
 asserts blocked calls never reach it; `tests/live_probe.py` additionally drives
